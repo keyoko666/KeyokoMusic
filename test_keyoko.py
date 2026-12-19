@@ -140,7 +140,7 @@ class LibraryTests(unittest.TestCase):
         from PyQt6.QtWidgets import QApplication
         from PyQt6.QtCore import QPoint, Qt, QThread
         from PyQt6.QtTest import QTest
-        app = QApplication.instance() or QApplication([])
+        self.__class__.app = app = QApplication.instance() or QApplication([])
         app.setQuitOnLastWindowClosed(False)
         spec = importlib.util.spec_from_file_location("main_ui",next(Path(__file__).parent.glob("*2.0.py")))
         ui = importlib.util.module_from_spec(spec)

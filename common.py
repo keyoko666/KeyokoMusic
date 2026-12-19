@@ -532,6 +532,18 @@ def track_ids_from(url="", title=""):
     return ids
 
 
+def song_key(track):
+    """Match the same recording across providers and common upload titles."""
+    title = str(track.get("title") or "").casefold()
+    title = re.sub(r"[\[(]?\s*(?:official\s+)?(?:music video|video|audio|lyrics|клип|текст песни)\s*[\])]?$", "", title)
+    artist = re.sub(r"(?i)(?:\s*-\s*topic|vevo| official)$", "", str(track.get("uploader") or "")).casefold()
+    norm = lambda value: re.sub(r"[\W_]+", "", value)
+    name, by = norm(title), norm(artist)
+    if re.search(r"\s[-–—]\s", title) or name.startswith(by):
+        return name
+    return by + name
+
+
 def track_title_key(title=""):
     """Ключ кэша обложек по очищенному названию трека."""
     return re.sub(r"\s+", " ", str(title or "").casefold()).strip()
@@ -602,6 +614,6 @@ __all__ = [
     "detect_url_source", "is_local_path", "_source_label", "key_display",
     "pynput_key_to_name", "qt_key_to_name", "star_rect_for", "close_rect_for",
     "enable_windows_chrome", "search_entry_url", "_format_entry_duration",
-    "starred_tracks", "find_local_track", "track_ids_from", "track_title_key",
+    "starred_tracks", "find_local_track", "track_ids_from", "track_title_key", "song_key",
     "local_file_duration_sec",
 ]

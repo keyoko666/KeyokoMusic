@@ -532,6 +532,17 @@ class HoverMotion:
         super().leaveEvent(event)
 
 
+def draw_symbol(painter, rect, text, pixels):
+    font = painter.font()
+    font.setPixelSize(int(pixels))
+    painter.setFont(font)
+    width = painter.fontMetrics().horizontalAdvance(text)
+    if width > rect.width():
+        font.setPixelSize(max(7, int(pixels * rect.width() / width)))
+        painter.setFont(font)
+    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+
+
 class SeekSlider(HoverMotion, QSlider):
     """Полоса перемотки: клик по любому месту + перетаскивание."""
 
@@ -546,6 +557,8 @@ class SeekSlider(HoverMotion, QSlider):
         bind(self, tr("Перемотка"), 'setAccessibleName')
         self._display = float(self.value())
         self._progress = QVariantAnimation(self)
+        self.symbol = ""
+        self.accent = None
         self._handle = QPixmap()
         self._progress.setDuration(60)
         self._progress.valueChanged.connect(self._show_value)
@@ -553,11 +566,18 @@ class SeekSlider(HoverMotion, QSlider):
         self.rangeChanged.connect(self._reset_progress)
 
     def set_handle_icon(self, name):
-        self._handle = QPixmap(icon_path(name)) if name else QPixmap()
+        if getattr(self, "_handle_name", None) != name:
+            self._handle_name = name
+            self._handle = QPixmap(icon_path(name)) if name else QPixmap()
+        self.update()
+
+    def set_artwork(self, pixmap):
+        self._handle_name = "custom"
+        self._handle = pixmap
         self.update()
 
     def _inset(self):
-        return max(8, self._handle.width() // 2)
+        return 11 if self.symbol else max(8, round(self._handle.deviceIndependentSize().width() / 2))
 
     def _reset_progress(self, low, high):
         self._progress.stop()
@@ -578,6 +598,8 @@ class SeekSlider(HoverMotion, QSlider):
 
     def paintEvent(self, event):
         theme = current_theme()
+        if self.accent:
+            theme = dict(theme, accent=self.accent, accent_hi=self.accent)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
@@ -594,13 +616,16 @@ class SeekSlider(HoverMotion, QSlider):
         fill.setColorAt(1, QColor(theme["accent_hi"]))
         p.setBrush(fill)
         p.drawRoundedRect(QRectF(inset, y-r, x-inset, 2*r), r, r)
-        if self._handle.isNull():
+        if self.symbol:
+            p.setPen(QColor(theme["accent_hi"]))
+            draw_symbol(p, QRectF(x-11, y-11, 22, 22), self.symbol, 17)
+        elif self._handle.isNull():
             p.setBrush(translucent(theme["accent"], 64*t))
             p.drawEllipse(QPointF(x,y), 8, 8)
             p.setBrush(QColor(theme["accent_hi"]))
             p.drawEllipse(QPointF(x,y), 5+t, 5+t)
         else:
-            p.drawPixmap(round(x-inset), round(y-self._handle.height()/2), self._handle)
+            p.drawPixmap(round(x-inset), round(y-self._handle.deviceIndependentSize().height()/2), self._handle)
         p.end()
 
     def _value_from_x(self, x):
@@ -637,6 +662,8 @@ class SeekSlider(HoverMotion, QSlider):
         super().mouseReleaseEvent(event)
 
     def wheelEvent(self, event):
+        if self.objectName() == "Volume":
+            return super().wheelEvent(event)
         # колесом мышь не должны случайно перематывать трек
         event.ignore()
 
@@ -899,13 +926,13 @@ def _draw_mini_cover(painter, rect, thumb):
     painter.restore()
 
 
-def paint_card(p, rect, hover, playing=False, selected=False):
+def paint_card(p, rect, hover, playing=False, selected=False, theme_tint=False):
     theme = current_theme()
     cfg = get_config()
     borders = cfg is None or cfg.data.get("panel_borders", True)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     r = QRectF(rect).adjusted(.5, .5, -.5, -.5)
-    color = theme["accent"] if playing else "#ffffff"
+    color = theme["accent"] if playing or theme_tint else "#ffffff"
     alpha = 44 if playing else 24 if selected else 12
     brush = QLinearGradient(r.topLeft(), r.bottomRight())
     brush.setColorAt(0, translucent(color, alpha+hover*24))
@@ -925,7 +952,7 @@ class GlassCard(HoverMotion, QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        paint_card(p, self.rect(), self.hover, self.playing)
+        paint_card(p, self.rect(), self.hover, self.playing, theme_tint=getattr(self, "theme_tint", False))
         p.end()
 
 
@@ -946,7 +973,10 @@ class Artwork(QWidget):
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         r = QRectF(self.rect())
         clip = QPainterPath()
-        clip.addRoundedRect(r, 12, 12)
+        if self.property("avatar"):
+            clip.addEllipse(r)
+        else:
+            clip.addRoundedRect(r, 12, 12)
         p.setClipPath(clip)
         if self._pix and not self._pix.isNull():
             side = min(self._pix.width(), self._pix.height())
@@ -1064,6 +1094,22 @@ class MenuCombo(QComboBox):
         p.end()
 
 
+from catalog import artist_name
+
+
+def link_label(label, action):
+    label.setCursor(Qt.CursorShape.PointingHandCursor)
+    label.setStyleSheet("QLabel:hover { text-decoration: underline; }")
+
+    def press(event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            action()
+
+    label.mousePressEvent = press
+    return label
+
+
 class SongCard(GlassCard):
     def build_row(self, pixmap):
         data = self.data
@@ -1080,7 +1126,11 @@ class SongCard(GlassCard):
         text = QVBoxLayout()
         text.setSpacing(1)
         text.addWidget(short_label(data["title"], "TrackTitle"))
-        text.addWidget(short_label(data["uploader"] or tr("Неизвестный исполнитель"), "TrackArtist"))
+        name = artist_name(data["uploader"])
+        artist = short_label(name or tr("Неизвестный исполнитель"), "TrackArtist")
+        if name:
+            link_label(artist, lambda: self.owner.open_profile(data))
+        text.addWidget(artist)
         lay.addLayout(text, 1)
         source = bind(QLabel(), _source_label(data["source"]))
         source.setObjectName("SourceBadge")
@@ -1193,7 +1243,7 @@ class TrackDelegate(QStyledItemDelegate):
                              align | Qt.AlignmentFlag.AlignRight, duration)
             end -= width
         for line, value in enumerate((data.get("title") or tr("Без названия"),
-                                      data.get("uploader") or _source_label(data.get("source")))):
+                                      artist_name(data.get("uploader")) or _source_label(data.get("source")))):
             font.setPointSizeF(10 if not line else 9)
             font.setBold(not line)
             painter.setFont(font)
@@ -1358,6 +1408,14 @@ class TrackListWidget(BaseListWidget):
             if close_rect_for(self.visualRect(index)).contains(event.position().toPoint()):
                 self.delete_requested.emit(index.row())
                 event.accept()
+                return
+            data = index.data(Qt.ItemDataRole.UserRole)
+            rect = self.visualRect(index)
+            point = event.position().toPoint()
+            if (data and data.get("uploader") and rect.top()+32 <= point.y() < rect.top()+54
+                    and self.itemDelegate()._art_rect(rect).right()+12 <= point.x() < rect.right()-85):
+                event.accept()
+                self.window().open_profile(data)
                 return
             super().mousePressEvent(event)
             self.play_requested.emit(index.row())
@@ -1556,7 +1614,15 @@ class IconButton(QPushButton):
         cx, cy = w / 2.0, h / 2.0
         size = float(max(1, min(self.width(), self.height())))
 
-        if self.objectName() == "PlayBtn":
+        prefs = getattr(self, "preferences", {})
+        style = prefs.get("style", "round")
+        if style in ("minimal", "outline"):
+            painter.setBrush(translucent(theme["accent"], 70 if self.isDown() else
+                                         (35 if self._active else 0) + 32*level))
+            painter.setPen(QPen(QColor(theme["accent_hi"]), 1.5)
+                           if style == "outline" else Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(QRectF(1, 1, w-2, h-2), 9, 9)
+        elif self.objectName() == "PlayBtn":
             r = min(w, h) / 2.0 - 1.5
             base = QColor(theme["accent"])
             hi = QColor(theme["accent_hi"])
@@ -1567,9 +1633,14 @@ class IconButton(QPushButton):
             )
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(fill.darker(112) if self.isDown() else fill)
-            painter.drawEllipse(QPointF(cx, cy), r, r)
+            if style == "square":
+                painter.drawRect(QRectF(1, 1, w-2, h-2))
+            else:
+                painter.drawEllipse(QPointF(cx, cy), r, r)
         elif self.isEnabled():
             radius = min(w, h) / 2.0 if self.objectName() == "Transport" else 9.0
+            if style == "square":
+                radius = 0
             alpha = 95 if self.isDown() else (54 if self._active else 15) + 32*level
             painter.setBrush(translucent(theme["accent"], alpha))
             cfg = get_config()
@@ -1580,7 +1651,7 @@ class IconButton(QPushButton):
 
         if self._icon_color:
             color = QColor(self._icon_color)
-        elif self.objectName() == "PlayBtn":
+        elif self.objectName() == "PlayBtn" and style not in ("minimal", "outline"):
             color = QColor(theme["accent_text"])
         else:
             color = QColor(theme["accent_hi"] if self._active or level > .1 else theme["accent"])
@@ -1592,7 +1663,31 @@ class IconButton(QPushButton):
         painter.setBrush(Qt.BrushStyle.NoBrush)
 
         kind = self._kind
-        if kind == "play":
+        symbol = prefs.get("icon."+("repeat" if kind == "repeat1" else kind))
+        if symbol:
+            if not self.isEnabled():
+                painter.setOpacity(.4)
+            draw_symbol(painter, self.rect().adjusted(3, 2, -3, -2), symbol, size*.54)
+            if kind == "repeat1":
+                draw_symbol(painter, QRectF(w-12, h-13, 11, 12), "1", 10)
+        elif kind in ("favorite", "broken_star"):
+            painter.translate(cx, cy)
+            star = QPainterPath(QPointF(0, -12))
+            for i in range(1, 10):
+                r = 5.7 if i % 2 else 12
+                star.lineTo(r * math.sin(i * math.pi / 5), -r * math.cos(i * math.pi / 5))
+            star.closeSubpath()
+            if kind == "broken_star":
+                crack = QPainterPath(QPointF(2, -13))
+                for x, y in ((-2, 0), (1, 0), (-3, 12), (0, 12), (4, -2), (1, -2), (5, -13)):
+                    crack.lineTo(x, y)
+                crack.closeSubpath()
+                painter.fillPath(star.subtracted(crack), color)
+            else:
+                if self._active:
+                    painter.setBrush(color)
+                painter.drawPath(star)
+        elif kind == "play":
             self._draw_play(painter, cx, cy, size, color)
         elif kind == "pause":
             self._draw_pause(painter, cx, cy, size, color)
@@ -1602,6 +1697,11 @@ class IconButton(QPushButton):
             self._draw_skip(painter, cx, cy, size, color, backward=False)
         elif kind == "loading":
             self._draw_spinner(painter, cx, cy, size, color)
+        elif kind == "filters":
+            for y, x in ((-6, -3), (0, 4), (6, -1)):
+                painter.drawLine(QPointF(cx - 9, cy + y), QPointF(cx + x - 2, cy + y))
+                painter.drawLine(QPointF(cx + x + 2, cy + y), QPointF(cx + 9, cy + y))
+                painter.drawEllipse(QPointF(cx + x, cy + y), 2, 2)
         elif kind == "gear":
             self._draw_gear(painter, cx, cy, size, color)
         elif kind == "trash":
@@ -2067,6 +2167,11 @@ class TitleBar(QWidget):
                 self.logo.setText("♪")
         self.logo.setToolTip(APP_NAME)
         layout.addWidget(self.logo)
+        self.logo_text = QLabel()
+        self.logo_text.setTextFormat(Qt.TextFormat.PlainText)
+        self.logo_text.setMaximumWidth(195)
+        self.logo_text.setObjectName("AppTitle")
+        layout.addWidget(self.logo_text)
 
         self.round_eq = RoundEqualizer(5)
         bind(self.round_eq, tr("Эквалайзер"), 'setToolTip')
@@ -2086,6 +2191,11 @@ class TitleBar(QWidget):
         self.tinker_badge = TinkerBadge(self)
         self.tinker_badge.setToolTip(APP_NAME)
         layout.addWidget(self.tinker_badge)
+        self.badge_text = QLabel()
+        self.badge_text.setTextFormat(Qt.TextFormat.PlainText)
+        self.badge_text.setMaximumWidth(195)
+        self.badge_text.setObjectName("AppTitle")
+        layout.addWidget(self.badge_text)
 
         layout.addStretch(1)
 
@@ -2764,7 +2874,7 @@ class SettingsDialog(QDialog):
         self._build_ui()
         self._original_appearance = {key: copy.deepcopy(get_config().data.get(key)) for key in (
             "background", "font_family", "font_size", "theme", "accent", "panel_tint",
-            "panel_borders", "custom_sliders", "panel_transparency", "opacity", "dim")}
+            "panel_borders", "panel_transparency", "opacity", "dim")}
         self._original_proxy = get_config().data.get("proxy", "")
         self._preview_background = get_config().data.get("background")
         self._preview_proxy = self._original_proxy
@@ -2788,7 +2898,6 @@ class SettingsDialog(QDialog):
             "accent": self._accent_key,
             "panel_tint": self._panel_tint,
             "panel_borders": self._panel_borders,
-            "custom_sliders": self.custom_sliders.isChecked(),
             "panel_transparency": self.panel_slider.value(),
             "opacity": self.opacity_slider.value(),
             "dim": self.dim_slider.value(),
@@ -2823,6 +2932,9 @@ class SettingsDialog(QDialog):
 
     def reject(self):
         if hasattr(self, "_original_appearance"):
+            if hasattr(self, "customization"):
+                from ui_customization import read_options
+                self.parent().ui_options = read_options(get_config().data)
             get_config().data.update(copy.deepcopy(self._original_appearance))
             parent = self.parent()
             if hasattr(parent, "_apply_settings"):
@@ -3018,11 +3130,7 @@ class SettingsDialog(QDialog):
         borders_row.addWidget(self.btn_borders_off)
         borders_row.addStretch(1)
         app_layout.addLayout(borders_row)
-        self.custom_sliders = bind(QCheckBox(), tr("Кастомные ползунки (черепа)"))
-        self.custom_sliders.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.custom_sliders.setChecked(bool(get_config().data.get("custom_sliders", True)))
-        self.custom_sliders.toggled.connect(self._preview_settings)
-        app_layout.addWidget(self.custom_sliders)
+
         self._sync_borders_buttons()
 
         self.preview = bind(QLabel(), tr("Keyoko Music    ·    Любимые треки    01:24 / 03:45"))
@@ -3036,6 +3144,12 @@ class SettingsDialog(QDialog):
         self.size_spin.valueChanged.connect(self._update_preview)
 
         column.addWidget(appearance)
+        if hasattr(self.parent(), "ui_options"):
+            from ui_customization import Editor
+            section, layout = self._section(tr("Кастомизация интерфейса"))
+            self.customization = Editor(self.parent(), KeyokoDialog.confirm)
+            layout.addWidget(self.customization)
+            column.addWidget(section)
 
         # --- Цвет и прозрачность ---
         look, look_layout = self._section(tr("Цвет и прозрачность"))
@@ -3223,6 +3337,17 @@ class SettingsDialog(QDialog):
         self.likes_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         likes_layout.addWidget(self.likes_status)
         column.addWidget(likes)
+        if hasattr(self.parent(), "blocked"):
+            self.browse_blocked = bind(QPushButton(), tr("Заблокированные треки"))
+            self.browse_blocked.clicked.connect(self._browse_blocked)
+            column.addWidget(self.browse_blocked)
+            self.browse_artists = bind(QPushButton(), tr("Заблокированные исполнители"))
+            self.browse_artists.clicked.connect(lambda: self._browse_blocked(artists=True))
+            column.addWidget(self.browse_artists)
+            self.clear_blocked = QPushButton()
+            self.clear_blocked.clicked.connect(self._clear_blocked)
+            self._update_blocked_count()
+            column.addWidget(self.clear_blocked)
 
         # --- Горячие клавиши ---
         hotkeys, hk_layout = self._section(tr("Горячие клавиши"))
@@ -3381,6 +3506,67 @@ class SettingsDialog(QDialog):
         bind(self.bg_label, self._bg_display())
         self._preview_settings()
 
+    def _update_blocked_count(self):
+        store = self.parent().blocked
+        bind(self.clear_blocked, tr("Очистить чёрный список треков ({})", len(store.rows)))
+        self.browse_artists.setEnabled(bool(store.artists.rows))
+        self.browse_blocked.setEnabled(bool(store.rows))
+        self.clear_blocked.setEnabled(bool(store.rows) or store.read_error)
+
+    def _browse_blocked(self, *, artists=False):
+        from PyQt6.QtWidgets import QDialog, QListWidget, QListWidgetItem
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr("Заблокированные исполнители" if artists else "Заблокированные треки"))
+        dialog.resize(540, 410)
+        listing = QListWidget()
+        QVBoxLayout(dialog).addWidget(listing)
+        store = self.parent().blocked
+
+        if artists:
+            store = store.artists
+
+        def remove(item, row):
+            try:
+                store.remove(row)
+            except OSError:
+                KeyokoDialog.show_message(dialog, tr("Настройки"), tr("Не удалось сохранить чёрный список"), "error")
+                return
+            listing.takeItem(listing.row(item))
+            if artists:
+                self.parent().profile.refresh_block()
+            self._update_blocked_count()
+            self.parent()._refresh_ratings()
+            if not store.rows:
+                dialog.accept()
+
+        for row in (sorted(store.rows) if artists else store.rows):
+            item = QListWidgetItem(listing)
+            panel = QWidget()
+            layout = QHBoxLayout(panel)
+            if artists:
+                label = row
+            else:
+                title = row.get("original_title") or row.get("title") or row["url"]
+                label = " · ".join(filter(None, (title, row.get("artist"))))
+            layout.addWidget(short_label(label, "TrackTitle"), 1)
+            button = RowButton("×", tr("Разблокировать исполнителя" if artists else "Разблокировать трек"))
+            button.clicked.connect(lambda _, i=item, r=row: remove(i, r))
+            layout.addWidget(button)
+            item.setSizeHint(panel.sizeHint())
+            listing.setItemWidget(item, panel)
+        dialog.exec()
+
+    def _clear_blocked(self):
+        if KeyokoDialog.confirm(self, tr("Очистить чёрный список?"),
+                               tr("Скрытые треки снова смогут появляться в рекомендациях."),
+                               confirm_text="Очистить", destructive=True):
+            try:
+                self.parent().blocked.clear()
+            except OSError:
+                KeyokoDialog.show_message(self, tr("Настройки"), tr("Не удалось сохранить чёрный список"), "error")
+            self._update_blocked_count()
+            self.parent()._refresh_ratings()
+
     def _start_likes_download(self):
         thread = getattr(self, "_likes_thread", None)
         if thread is not None and thread.isRunning():
@@ -3482,7 +3668,6 @@ class SettingsDialog(QDialog):
         get_config().data["accent"] = accent
         get_config().data["panel_tint"] = getattr(self, "_panel_tint", None)
         get_config().data["panel_borders"] = bool(getattr(self, "_panel_borders", True))
-        get_config().data["custom_sliders"] = self.custom_sliders.isChecked()
         get_config().data["panel_transparency"] = int(self.panel_slider.value())
         get_config().data["opacity"] = int(self.opacity_slider.value())
         get_config().data["dim"] = int(self.dim_slider.value())
@@ -3491,7 +3676,10 @@ class SettingsDialog(QDialog):
             get_config().data["hotkeys"][key] = value or DEFAULT_HOTKEYS[key]
         if folder != old_folder:
             get_config().data["downloads_dir"] = folder
-        if not get_config().save():
+        committed = get_config().data.copy()
+        if hasattr(self, "customization"):
+            committed["ui_customization"] = self.parent().ui_options
+        if not get_config().save(committed):
             if folder != old_folder:
                 get_config().data["downloads_dir"] = old_folder
             KeyokoDialog.show_message(
@@ -3503,6 +3691,8 @@ class SettingsDialog(QDialog):
             )
             return
 
+        if hasattr(self, "customization"):
+            get_config().data["ui_customization"] = committed["ui_customization"]
         parent = self.parent()
         refresh_bg = (self._preview_background != self._bg_path)
         if hasattr(parent, "_apply_settings"):

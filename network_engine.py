@@ -97,6 +97,22 @@ def _extract_info(target: str, base_opts: dict[str, Any], proxy: str = "") -> di
     opts = _build_ydl_opts(base_opts, proxy=proxy)
     import yt_dlp
     with yt_dlp.YoutubeDL(opts) as ydl:
+        if target.startswith("scsearch"):
+            from yt_dlp.extractor.soundcloud import SoundcloudSearchIE
+
+            class ArtistSearchIE(SoundcloudSearchIE):
+                @classmethod
+                def ie_key(cls):
+                    return SoundcloudSearchIE.ie_key()
+
+                def _extract_info_dict(self, info, *args, **kwargs):
+                    result = super()._extract_info_dict(info, *args, **kwargs)
+                    user = info.get("user") or {}
+                    result["is_verified"] = bool(user.get("verified"))
+                    result["user"] = {"avatar_url": user.get("avatar_url")}
+                    return result
+
+            ydl.add_info_extractor(ArtistSearchIE())
         info = ydl.extract_info(target, download=False)
         return info if isinstance(info, dict) else {}
 
@@ -151,6 +167,9 @@ def _extract_youtube_id(text: str) -> str:
     return match.group(1) if match else ""
 
 
+from catalog import metadata, priority
+
+
 def _normalize_track_entry(entry: Any, source: str) -> Optional[dict[str, Any]]:
     if not isinstance(entry, dict):
         return None
@@ -183,9 +202,11 @@ def _normalize_track_entry(entry: Any, source: str) -> Optional[dict[str, Any]]:
         return None
 
     return {
+        **metadata(entry),
         "id": vid_id,
         "title": title,
         "artist": _pick_artist(entry),
+        "is_live": bool(entry.get("is_live") or entry.get("live_status") in ("is_live", "is_upcoming")),
         "duration": _parse_duration(entry.get("duration")),
         "url": track_url,
         "thumbnail": _pick_thumbnail(entry, source=source),
@@ -209,7 +230,7 @@ def search_tracks(
     elif clean_source == "soundcloud":
         search_target = f"scsearch{limit}:{clean_query}"
     elif clean_source == "vk":
-        return _vk_search_tracks(clean_query, limit=limit, proxy=proxy)
+        return sorted(_vk_search_tracks(clean_query, limit=limit, proxy=proxy), key=priority, reverse=True)
     else:
         return []
 
@@ -231,7 +252,7 @@ def search_tracks(
                 results.append(normalized)
             if len(results) >= limit:
                 break
-        return results
+        return sorted(results, key=priority, reverse=True)
     except Exception as exc:
         logger.debug("search_tracks error (%s): %s", clean_source, type(exc).__name__)
         raise
@@ -321,6 +342,7 @@ def get_stream_url(track_url: str, proxy: str = "") -> dict:
 
         source = "soundcloud" if "soundcloud.com" in clean_url.lower() else "youtube"
         return {
+            **metadata(info),
             "stream_url": raw_stream_url,
             "title": str(info.get("title") or "").strip(),
             "artist": _pick_artist(info),
@@ -736,6 +758,8 @@ class _VKHttpClient:
             raise _VKAuthError(tr(_VK_AUTH_HINT))
         self.cookies = _mirror_vk_cookies(jar)
         handlers: list[Any] = [urllib.request.HTTPCookieProcessor(self.cookies)]
+        if not self.proxy:
+            handlers.append(urllib.request.ProxyHandler({}))
         if self.proxy:
             handlers.append(urllib.request.ProxyHandler(
                 {"http": self.proxy, "https": self.proxy}))
@@ -864,6 +888,9 @@ def _vk_stream_from_extra(extra: Any) -> str:
     if not isinstance(extra, dict):
         return ""
     streams = extra.get("audio_streams")
+    if isinstance(streams, dict):
+        streams = [dict(value, type=key) if isinstance(value, dict) else {"type": key, "url": value}
+                   for key, value in streams.items()]
     if not isinstance(streams, list):
         return ""
     by_type: dict[str, str] = {}
@@ -873,6 +900,8 @@ def _vk_stream_from_extra(extra: Any) -> str:
             continue
         url = str(stream.get("url") or "").strip()
         if not url.startswith(("http://", "https://")):
+            continue
+        if "audio_api_unavailable" in url:
             continue
         if not first:
             first = url
@@ -1041,7 +1070,7 @@ def _vk_session(
 def _vk_api_call(method: str, params: dict[str, Any], token: str, proxy: str = "") -> dict[str, Any]:
     clean_proxy = (proxy or get_local_proxy_url() or "").strip()
     payload = urlencode({**params, "access_token": token, "v": "5.131"}).encode("utf-8")
-    handlers: list[Any] = []
+    handlers: list[Any] = [] if clean_proxy else [urllib.request.ProxyHandler({})]
     if clean_proxy:
         handlers.append(urllib.request.ProxyHandler(
             {"http": clean_proxy, "https": clean_proxy}))
@@ -1088,9 +1117,13 @@ def _vk_item_to_dict(item: dict[str, Any]) -> Optional[dict[str, Any]]:
     if isinstance(album, dict) and isinstance(album.get("thumb"), dict):
         t = album["thumb"]
         thumb = str(t.get("photo_600") or t.get("photo_300") or t.get("photo_270") or t.get("photo_135") or "")
+    direct = str(item.get("url") or "").strip()
+    if direct and "audio_api_unavailable" not in direct:
+        _vk_cache_stream(owner_id, audio_id, direct, item)
     return {
         "title": title,
         "artist": artist,
+        **metadata(item),
         "duration": _parse_duration(item.get("duration")),
         "url": url,
         "thumbnail": thumb,
@@ -1389,7 +1422,7 @@ def _vk_reload_tuple(
             "audio_ids": full_id,
         }]
         if hash_value:
-            attempts.append({
+            attempts.insert(0, {
                 "act": "reload_audio",
                 "al": 1,
                 "ids": f"{full_id}_{hash_value}",
@@ -1471,6 +1504,21 @@ def _vk_search_tracks(query: str, limit: int = 15, proxy: str = "") -> list[dict
     return []
 
 
+def vk_ids(url):
+    from urllib.parse import unquote
+    match = _VK_AUDIO_URL_RE.search(unquote(url or ""))
+    return (int(match[1]), int(match[2])) if match else None
+
+
+def take_vk_stream(url):
+    ids = vk_ids(url)
+    if ids:
+        with _VK_STREAM_LOCK:
+            stream = _vk_cached_stream(*ids)
+            _VK_STREAM_CACHE.pop(_vk_stream_cache_key(*ids), None)
+            return stream
+
+
 def _vk_get_stream_url(track_url: str, proxy: str = "") -> dict:
     global _LAST_VK_ERROR
     _LAST_VK_ERROR = ""
@@ -1481,7 +1529,8 @@ def _vk_get_stream_url(track_url: str, proxy: str = "") -> dict:
         "duration": 0,
         "thumbnail": "",
     }
-    m = _VK_AUDIO_URL_RE.search(track_url or "")
+    from urllib.parse import unquote
+    m = _VK_AUDIO_URL_RE.search(unquote(track_url or ""))
     if not m:
         return {**empty_result, "error": tr("Неверная ссылка на трек VK")}
     owner_id, audio_id, access_key = m.group(1), m.group(2), m.group(3) or ""
@@ -1511,7 +1560,7 @@ def _vk_get_stream_url(track_url: str, proxy: str = "") -> dict:
                 api_error = tr("трек VK не найден")
             else:
                 stream = str(item.get("url") or "").strip()
-                if not stream:
+                if not stream.startswith(("http://", "https://")) or "audio_api_unavailable" in stream:
                     api_error = tr("VK не вернул ссылку на аудио")
                 else:
                     d = _vk_item_to_dict(item) or {}

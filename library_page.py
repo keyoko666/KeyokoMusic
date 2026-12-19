@@ -74,7 +74,9 @@ class TrackRow(SongCard):
         self.setObjectName("LibraryTrackRow")
         track = track if isinstance(track, dict) else {}
         url = str(track.get("url") or "")
+        from catalog import details
         self.data = {
+            **details(track),
             "index": index,
             "id": str(track.get("id") or ""),
             "title": track.get("title") or tr("Без названия"),
@@ -208,6 +210,24 @@ class LibraryContainer(QStackedWidget):
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(16)
+        content_layout.addWidget(_label(tr("Миксы дня"), "H2"))
+        daily = QHBoxLayout()
+        daily.setSpacing(10)
+        self.daily_cards = []
+        for i, caption in enumerate(("Любимое и похожее", "Новые открытия", "Вайб дня")):
+            card = _ClickFrame()
+            card.clicked.connect(lambda index=i: self.owner.open_daily(index))
+            layout = QVBoxLayout(card)
+            layout.setContentsMargins(15, 12, 15, 12)
+            layout.addWidget(_label(tr("Микс дня №{}", i + 1), "H2"))
+            text = _label(tr(caption), "TrackTitle")
+            text.setWordWrap(True)
+            layout.addWidget(text)
+            status = _label(tr("Собираю микс…"), "Tiny")
+            layout.addWidget(status)
+            self.daily_cards.append(status)
+            daily.addWidget(card, 1)
+        content_layout.addLayout(daily)
         content_layout.addWidget(self.starred_hero)
         content_layout.addWidget(self.library_grid)
         content_layout.addStretch(1)

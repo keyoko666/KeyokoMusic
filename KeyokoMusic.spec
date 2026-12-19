@@ -31,13 +31,13 @@ hiddenimports = [
     "pynput.keyboard._win32", "pynput.mouse._win32", "socks", "vlc",
     "PyQt6.QtCore", "PyQt6.QtGui", "PyQt6.QtWidgets", "isolated_job",
 ]
-for package in ("yt_dlp", "yt_dlp_ejs", "mutagen", "syncedlyrics"):
+for package in ("ytmusicapi", "yt_dlp", "yt_dlp_ejs", "mutagen", "syncedlyrics"):
     data, libs, imports = collect_all(package, include_py_files=False)
     datas.extend(data)
     binaries.extend(libs)
     hiddenimports.extend(imports)
 
-for dist in ("PyQt6", "PyQt6-Qt6", "PyQt6-sip", "python-vlc", "pynput",
+for dist in ("ytmusicapi", "PyQt6", "PyQt6-Qt6", "PyQt6-sip", "python-vlc", "pynput",
              "requests", "PySocks", "syncedlyrics", "mutagen", "yt-dlp", "yt-dlp-ejs"):
     datas += copy_metadata(dist)
 
@@ -56,7 +56,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="KeyokoMusic_v2.0",
+    name="KeyokoMusic_v2.1",
     console=False,
     upx=False,
     icon=[str(root / "icon.ico")],

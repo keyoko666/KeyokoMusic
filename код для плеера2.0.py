@@ -39,6 +39,7 @@ if __name__ == "__main__" and "--keyoko-job" in sys.argv:
     main()
     sys.exit(0)
 
+from ui_customization import apply_ui, read_options
 from translation_ui import bind, events, activate_language
 from styles import theme_label
 import common  # Prepare the DLL path before importing vlc.
@@ -48,6 +49,7 @@ from logging.handlers import RotatingFileHandler
 from audio_engine import AudioEngine, dispose
 from library_store import (save_config, valid_config, migrate, identity, secrets_for_ui,
                            remove_copy, exact_copy)
+from blocked_tracks import BlockedTracks, identifiers
 from cover_cache import Pixmaps, ExpiringKeys
 from pynput import keyboard as pyn_keyboard
 
@@ -57,7 +59,7 @@ from PyQt6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QObject,
 from PyQt6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QImage, QLinearGradient,
                          QPainter, QPainterPath, QPalette, QPen, QPixmap,
                          QRadialGradient, QTextOption)
-from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog,
+from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                              QColorDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
                              QGraphicsDropShadowEffect,
                              QLabel, QLineEdit, QListWidget,
@@ -68,10 +70,14 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog
 
 from network_engine import get_last_vk_error, set_vk_token
 
+from tempfile import TemporaryDirectory
 from common import *
 from styles import *
 from workers import *
 from widgets import *
+from widgets import link_label
+from catalog import artist_name, details, priority
+from profile_page import ProfilePage
 from widgets import MenuCombo
 from lyrics_ui import ClickableElidedLabel, LyricsPanel, clean_track_title
 from library_page import LibraryContainer
@@ -105,6 +111,10 @@ class ConfigManager:
             "history": [],
             "wave_mood": "any",
             "wave_recent": [],
+            "wave_artist": "",
+            "wave_genre": "",
+            "wave_sources": list(ALL_SOURCES),
+            "daily_mixes": {},
             "auto_mixes": {},
             "playlist_covers": {},
             "volume": 70,
@@ -220,6 +230,13 @@ class ConfigManager:
             self.data["history"] = []
         self.data["history"] = [
             entry for entry in self.data["history"] if isinstance(entry, dict)][:200]
+        sources = self.data.get("wave_sources")
+        self.data["wave_sources"] = [s for s in ALL_SOURCES if isinstance(sources, list) and s in sources] or list(ALL_SOURCES)
+        if str(self.data.get("wave_genre")) not in WAVE_GENRES:
+            self.data["wave_genre"] = ""
+        self.data["wave_artist"] = str(self.data.get("wave_artist") or "")[:100]
+        if not isinstance(self.data.get("daily_mixes"), dict):
+            self.data["daily_mixes"] = {}
         if not isinstance(self.data.get("wave_recent"), list):
             self.data["wave_recent"] = []
         self.data["wave_recent"] = [
@@ -325,6 +342,8 @@ class MusicPlayer(QMainWindow):
         self._threads = set()
         self.last_search_item_data = None
         self._pending = None
+        self.blocked = BlockedTracks(CONFIG_FILE)
+        self._waiting_daily = None
         self._end_handled = False
         self._thumb_lock = threading.Lock()
         self._thumbs = Pixmaps(96*1024*1024)
@@ -360,6 +379,19 @@ class MusicPlayer(QMainWindow):
         self._tray = None
 
         # --- «Моя волна» и авто-миксы ---
+        self._played_urls = set()
+        self._played_songs = set()
+        self._buffer_dir = TemporaryDirectory(prefix="keyoko-wave-", ignore_cleanup_errors=True)
+        self._preload_thread = self._preloaded = self._preload_url = None
+        self._preload_id = 0
+        self._waiting_preload = False
+        self._wave_files = set()
+        self._daily_thread = self._daily_pending = self._daily_index = None
+        self._daily_id = 0
+        self._daily_failed = set()
+        self._daily_timer = QTimer(self)
+        self._daily_timer.timeout.connect(self._check_daily_date)
+        self._daily_timer.start(60000)
         self._wave_active = False
         self._wave_queue = []
         self._wave_queries = []
@@ -370,12 +402,14 @@ class MusicPlayer(QMainWindow):
         self._wave_request_id = 0
         self._wave_retry_count = 0
         self._wave_stream_errors = 0
+        self._wave_failed_source = None
         self._wave_recent = set(config.data.get("wave_recent") or [])
         self._wave_history = []
         self._wave_history_pos = -1
         self._wave_thread = None
         self._mix_threads = {}
 
+        self.ui_options = read_options(config.data)
         self.init_ui()
         events.changed.connect(self._language_changed)
         self._setup_thumb_lazy_loading()
@@ -435,7 +469,7 @@ class MusicPlayer(QMainWindow):
         self.title_bar = TitleBar(self)
         self.title_bar.btn_settings.clicked.connect(self.open_settings)
         self.title_bar.btn_mini.clicked.connect(self.toggle_mini_mode)
-        self.title_bar.btn_min.clicked.connect(self.hide_to_tray_animation)
+        self.title_bar.btn_min.clicked.connect(self.showMinimized)
         self.title_bar.btn_max.clicked.connect(self.toggle_maximize)
         self.title_bar.btn_close.clicked.connect(self.close)
         overlay_layout.addWidget(self.title_bar)
@@ -457,6 +491,10 @@ class MusicPlayer(QMainWindow):
         # Библиотека: отдельный виджет-контейнер (страницы 0/1 внутри него).
         # Экраны НЕ накладываются друг на друга: виден всегда только один.
         self.library_view = LibraryContainer(self)
+        self._daily_start = QTimer(self)
+        self._daily_start.setSingleShot(True)
+        self._daily_start.timeout.connect(self._ensure_daily)
+        self._daily_start.start(2000)
 
         # Алиас списка треков Библиотеки для существующего кода обложек.
         self.library_track_list = self.library_view.track_list
@@ -474,6 +512,8 @@ class MusicPlayer(QMainWindow):
         self.root_stack.addWidget(self.home_view)      # 0 — плеер
         self.root_stack.addWidget(self.library_view)   # 1 — Библиотека
         self.root_stack.addWidget(self.search_page)    # 2 — результаты поиска
+        self.profile = ProfilePage(self)
+        self.root_stack.addWidget(self.profile)
         overlay_layout.addWidget(self.root_stack, 1)
         self.bottom_bar = self._build_bottom_bar()
         overlay_layout.addWidget(self.bottom_bar)
@@ -528,6 +568,12 @@ class MusicPlayer(QMainWindow):
         self.btn_wave.clicked.connect(self.toggle_wave)
         wave_row.addWidget(self.btn_wave, 0)
 
+        self.btn_wave_filters = IconButton("filters", 36)
+        bind(self.btn_wave_filters, tr("Фильтры волны"), "setToolTip")
+        bind(self.btn_wave_filters, tr("Фильтры волны"), "setAccessibleName")
+        self.btn_wave_filters.clicked.connect(self.open_wave_filters)
+        self._update_filters_icon()
+        wave_row.addWidget(self.btn_wave_filters)
         self.wave_mood_combo = MenuCombo()
         self.wave_mood_combo.setObjectName("MoodCombo")
         self.wave_mood_combo.setFixedHeight(36)
@@ -540,7 +586,7 @@ class MusicPlayer(QMainWindow):
         bind(self.wave_mood_combo, tr("Настроение для «Моей волны»"), 'setToolTip')
         self.wave_mood_combo.currentIndexChanged.connect(self.on_wave_mood_changed)
         wave_row.addWidget(self.wave_mood_combo)
-        wave_row.setStretch(1, 1)
+        wave_row.setStretch(2, 1)
         layout.addLayout(wave_row)
 
         # плейлисты
@@ -583,7 +629,7 @@ class MusicPlayer(QMainWindow):
         layout.addLayout(search_row)
 
         # кнопка «Миксы дня» (мульти-режим: YouTube + SoundCloud + VK)
-        self.btn_mixes = bind(QPushButton(), tr("Миксы дня"))
+        self.btn_mixes = bind(QPushButton(), tr("Автомиксы"))
         self.btn_mixes.setObjectName("Source")
         bind(self.btn_mixes, tr("Авто-миксы по духу: подборки по истории прослушиваний (YouTube + SoundCloud + VK)"), 'setToolTip')
         self.btn_mixes.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -677,6 +723,7 @@ class MusicPlayer(QMainWindow):
 
     def _show_home_info(self, index):
         self.lbl_title.setVisible(index == 0)
+        self.lbl_album.setVisible(index == 0 and bool(self.lbl_album._full))
         self.lbl_meta.setVisible(index == 0)
         self.lbl_now_playing.setVisible(index != 0 and bool(self.lbl_now_playing._full))
 
@@ -731,7 +778,13 @@ class MusicPlayer(QMainWindow):
                                     QSizePolicy.Policy.Fixed)
 
         info_row.addWidget(self.lbl_title, 0, 1)
-        info_row.addWidget(self.lbl_meta, 1, 1)
+        self.lbl_album = link_label(ElidedLabel(), lambda: self.open_profile(self._pending, True))
+        self.lbl_album.setObjectName("NowMeta")
+        self.lbl_album.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_album.setFixedHeight(18)
+        self.lbl_album.hide()
+        info_row.addWidget(self.lbl_album, 1, 1)
+        info_row.addWidget(self.lbl_meta, 2, 1)
         layout.addLayout(info_row)
         # На других страницах остаётся только компактная кликабельная строка.
         self.root_stack.currentChanged.connect(self._show_home_info)
@@ -804,7 +857,9 @@ class MusicPlayer(QMainWindow):
         volume_box = QHBoxLayout()
         volume_box.setSpacing(8)
         volume_icon = SpeakerIcon(size=18)
-        self.vol_slider = QSlider(Qt.Orientation.Horizontal)
+        self.vol_slider = SeekSlider()
+        self.vol_slider.setPageStep(10)
+        bind(self.vol_slider, tr("Громкость"), "setAccessibleName")
         self.vol_slider.setObjectName("Volume")
         self.vol_slider.setRange(0, 100)
         self.vol_slider.setValue(int(config.data.get("volume", 70)))
@@ -815,13 +870,22 @@ class MusicPlayer(QMainWindow):
         volume_box.addWidget(volume_icon)
         volume_box.addWidget(self.vol_slider)
 
-        # Симметричный левый спейсер (ширина равна блоку громкости), чтобы
-        # prev/play/next стояли строго по геометрическому центру окна, а блок
-        # громкости не сдвигал их в сторону.
-        left_spacer = QWidget()
-        left_spacer.setFixedWidth(122)
-
-        controls.addWidget(left_spacer)
+        ratings = QWidget()
+        ratings.setFixedWidth(122)
+        row = QHBoxLayout(ratings)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.btn_favorite = IconButton("favorite", 42, object_name="Transport")
+        self.btn_block = IconButton("broken_star", 42, object_name="Transport")
+        bind(self.btn_block, tr("Больше не предлагать"), "setToolTip")
+        self.btn_favorite.clicked.connect(self._favorite_current)
+        self.btn_block.clicked.connect(self.block_current)
+        row.addWidget(self.btn_favorite)
+        row.addWidget(self.btn_block)
+        row.addStretch()
+        controls.addWidget(ratings)
+        self._refresh_ratings()
+        if self.blocked.read_error or self.blocked.artists.read_error:
+            QTimer.singleShot(0, lambda: self.show_toast(tr("Не удалось прочитать чёрный список")))
         controls.addStretch(1)
         controls.addWidget(self.btn_prev)
         controls.addWidget(self.btn_play)
@@ -902,8 +966,7 @@ class MusicPlayer(QMainWindow):
             self.refresh_playlist_combo()
             self.load_playlist_to_ui()
             self._initial_lists_loaded = True
-        self.seek_slider.set_handle_icon(
-            current_theme()["skull_seek"] if config.data.get("custom_sliders", True) else None)
+        apply_ui(self, self.ui_options)
         for cls in (QPushButton, SpeakerIcon):
             for w in self.findChildren(cls):
                 w.update()
@@ -940,7 +1003,7 @@ class MusicPlayer(QMainWindow):
             self.play_url(track["url"], track["title"], track["source"],
                           track["thumb_url"], track["uploader"],
                           from_wave=track.get("from_wave", False),
-                          resume=pos, paused=paused, provider_id=track.get("provider_id", ""))
+                          resume=pos, paused=paused, daily=track.get("daily"), provider_id=track.get("provider_id", ""))
         self._failed_thumbs.clear()
         self._cover_search_seen.clear()
         self._schedule_visible_thumbs()
@@ -970,7 +1033,7 @@ class MusicPlayer(QMainWindow):
             # на уже удалённом (deleteLater) C++ объекте роняет приложение.
             for attr in ("_cover_search_thread", "_thumb_thread", "_search_thread",
                          "_search_thumb_thread", "_stream_thread", "_url_thread",
-                         "_wave_thread",):
+                         "_wave_thread", "_preload_thread", "_daily_thread"):
                 if getattr(self, attr, None) is thread:
                     setattr(self, attr, None)
             mix_threads = getattr(self, "_mix_threads", None)
@@ -983,6 +1046,7 @@ class MusicPlayer(QMainWindow):
             QTimer.singleShot(0, self._finish_shutdown)
 
     def _finish_shutdown(self):
+        self._buffer_dir.cleanup()
         dispose(self.bg_player, self.bg_instance)
         self.bg_player = self.bg_instance = None
         self.close()
@@ -1163,36 +1227,6 @@ class MusicPlayer(QMainWindow):
         except Exception:
             self.setGeometry(target)
 
-    def _fade_window(self, start, end, on_finished=None):
-        try:
-            anim = QPropertyAnimation(self, b"windowOpacity", self)
-            anim.setDuration(160)
-            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-            anim.setStartValue(float(start))
-            anim.setEndValue(float(end))
-            if on_finished is not None:
-                anim.finished.connect(on_finished)
-            anim.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
-            self._fade_anim = anim
-        except Exception:
-            if on_finished is not None:
-                on_finished()
-
-    def hide_to_tray_animation(self):
-        """Свернуть окно в системный трей с плавным затуханием."""
-        self._restore_opacity = self.windowOpacity()
-        self._fade_window(self.windowOpacity(), 0.0, self._finish_minimize)
-
-    def _finish_minimize(self):
-        try:
-            self.setWindowOpacity(1.0)
-        except Exception:
-            pass
-        if self._tray is not None and QSystemTrayIcon.isSystemTrayAvailable():
-            self.hide()
-        else:
-            self.showMinimized()
-
     def _build_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
@@ -1273,16 +1307,6 @@ class MusicPlayer(QMainWindow):
         self.layout_backdrop()
         if self._bg_video is not None:
             QTimer.singleShot(50, lambda f=first_show: self._ensure_bg_video_running(force_hwnd=f))
-
-    def changeEvent(self, event):
-        super().changeEvent(event)
-        try:
-            if event.type() == QEvent.Type.WindowStateChange and not self.isMinimized():
-                if self.windowOpacity() < 0.99:
-                    self.setWindowOpacity(0.0)
-                    self._fade_window(0.0, 1.0)
-        except Exception:
-            pass
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1373,6 +1397,7 @@ class MusicPlayer(QMainWindow):
         for index, track in enumerate(tracks):
             url = track.get("url", "")
             data = {
+                **details(track),
                 "index": index,
                 "title": track.get("title", tr("Без названия")),
                 "url": url,
@@ -1423,7 +1448,7 @@ class MusicPlayer(QMainWindow):
             "source": detect_url_source(url, (extra or {}).get("source", "youtube")),
         }
         if extra:
-            for key in ("uploader", "duration", "id", "thumbnail"):
+            for key in ("uploader", "duration", "id", "thumbnail", "album", "album_id"):
                 if extra.get(key):
                     entry[key] = extra[key]
         playlist.append(entry)
@@ -1434,6 +1459,89 @@ class MusicPlayer(QMainWindow):
     def is_in_current_playlist(self, url):
         return any(identity(t["url"]) == identity(url) for t in
                    config.data["playlists"].get(config.data["current_playlist"], []))
+
+    def _refresh_ratings(self):
+        track = self._pending
+        starred = bool(track and self.is_starred(track["url"]))
+        self.btn_favorite.setEnabled(bool(track))
+        self.btn_favorite.set_active(starred)
+        bind(self.btn_favorite, tr("Убрать из избранного") if starred else tr("В избранное и скачать"), "setToolTip")
+        hidden = bool(track and self.blocked.track_matches(track))
+        self.btn_block.set_active(hidden)
+        self.btn_block.setEnabled(bool(track) and not hidden)
+
+    def _favorite_current(self):
+        if self._pending:
+            t = self._pending
+            self.toggle_star(dict(t, id=t["provider_id"], thumbnail=t["thumb_url"]))
+
+    def block_current(self):
+        self.block_track(self._pending)
+
+    def block_track(self, track):
+        if not track:
+            return
+        try:
+            self.blocked.add(track)
+        except OSError:
+            self.show_toast(tr("Не удалось сохранить чёрный список"))
+            return
+
+        favs = config.data["favorites"]
+        hidden_keys = set(identifiers(track))
+        for item in list(favs):
+            if not hidden_keys.isdisjoint(identifiers(item)):
+                favs.remove(item)
+                key = identity(item["url"])
+                self._download_queue.pop(key, None)
+                if self._likes_thread:
+                    self._likes_thread.cancelled.add(key)
+
+        self._prune_recommendations("Трек скрыт из рекомендаций")
+
+    def block_artist(self, name):
+        try:
+            self.blocked.artists.add(name)
+        except OSError:
+            self.show_toast(tr("Не удалось сохранить чёрный список"))
+            return
+        self.profile.refresh_block()
+        self._prune_recommendations("Исполнитель скрыт из рекомендаций")
+
+    def _prune_recommendations(self, message):
+        allowed = self.blocked.allowed
+        self._daily_lists()  # Prune cached recommendations before saving.
+        current = bool(self._pending and self.blocked.matches(self._pending))
+        if self._wave_active:
+            pos = self._wave_history_pos
+            self._wave_history_pos = len(allowed(self._wave_history[:pos+1])) - 1
+            self._wave_history = allowed(self._wave_history)
+            self._wave_queue = allowed(self._wave_queue)
+            waiting = self._waiting_preload
+            if not self._wave_queue or self._wave_queue[0]["url"] != self._preload_url:
+                self._cancel_preload()
+            if current or (waiting and not self._waiting_preload):
+                self.wave_next()
+            else:
+                self._preload_next()
+        elif self._waiting_daily and self.blocked.matches(self._waiting_daily):
+            self._skip_hidden_daily()
+        elif current and self._pending.get("daily") is not None:
+            self._skip_hidden_daily()
+        elif self._search_queue and self._search_queue[0].get("daily") is not None:
+            self._search_queue[:] = allowed(self._search_queue)
+            if self._preload_url and not any(t["url"] == self._preload_url for t in self._search_queue):
+                self._cancel_preload()
+                self._preload_next()
+        shown = self.search_page.track_data()
+        if shown and shown[0].get("daily") is not None:
+            self.search_page.populate(allowed(shown))
+        self._refresh_library()
+        self._daily_start.start(150)
+        if config.save():
+            self.show_toast(tr(message), 1800)
+        else:
+            self.show_toast(tr("Не удалось сохранить изменения"))
 
     def is_starred(self, url):
         key = identity(url)
@@ -1463,6 +1571,7 @@ class MusicPlayer(QMainWindow):
         if self.library_view.isVisible():
             self.library_view.refresh_all()
         self._refresh_search_star_states()
+        self._refresh_ratings()
 
     def toggle_star(self, data):
         url = data["url"]
@@ -1471,7 +1580,7 @@ class MusicPlayer(QMainWindow):
         track = next((t for t in favs if identity(t["url"]) == key), None)
         if track is None:
             track = {k: data.get(k, "") for k in
-                     ("url","title","uploader","source","duration","thumbnail","id")}
+                     ("url","title","uploader","source","duration","thumbnail","id","album","album_id")}
             favs.append(track)
             rows = config.data["playlists"][config.data["current_playlist"]]
             added = not self.is_in_current_playlist(url)
@@ -1591,6 +1700,7 @@ class MusicPlayer(QMainWindow):
     # Библиотека: переключение главного экрана и Библиотеки
     # ------------------------------------------------------------------
     def open_library(self):
+        self._daily_start.start(150)
         # «Библиотека» всегда открывает обзорную страницу (даже если прошлый
         # раз закрыли из списка треков). Главный экран полностью скрывается,
         # показывается ТОЛЬКО Библиотека — экраны не накладываются.
@@ -1602,6 +1712,7 @@ class MusicPlayer(QMainWindow):
         QTimer.singleShot(0, self.library_view.refresh_overview)
 
     def close_library(self):
+        self._daily_pending = None
         # Возвращаемся на главный экран: Библиотека полностью скрыта.
         self.root_stack.setCurrentIndex(0)
         self.refresh_playlist_combo()
@@ -1616,7 +1727,9 @@ class MusicPlayer(QMainWindow):
         self.root_stack.setCurrentIndex(2)
 
     def close_search_page(self):
-        """«← Назад»: возвращает на главный экран."""
+        shown = self.search_page.track_data()
+        if shown and shown[0].get("daily") is not None:
+            return self.open_library()
         self.root_stack.setCurrentIndex(0)
 
     def _refresh_search_star_states(self):
@@ -1844,7 +1957,8 @@ class MusicPlayer(QMainWindow):
             logging.getLogger("keyoko").warning("Источник недоступен: %s", src)
         if results:
             self.current_search_results.extend(results)
-            self.search_page.append_results(results)
+            self.current_search_results.sort(key=priority, reverse=True)
+            self.search_page.populate(self.current_search_results)
             if self._search_queue_active and getattr(self, "_queue_request", None) == request_id:
                 self._search_queue.extend(results)
             items = [yt_video_id(t["url"]) or (t["url"], t.get("thumbnail"))
@@ -1933,9 +2047,11 @@ class MusicPlayer(QMainWindow):
         self.last_search_item_data = data
         # Очередь воспроизведения = найденные треки: «Следующий/Предыдущий»
         # листают результаты поиска, а не старый плейлист.
-        self._queue_request = self._search_generation
+        self._queue_request = None if data.get("daily") is not None else self._search_generation
         self._search_queue = self.search_page.track_data()
         self._search_queue_active = bool(self._search_queue)
+        if data.get("daily") is not None:
+            return self._play_daily_track(data)
         self.play_url(url, data.get("title") or tr("Трек"),
                       source=data.get("source", "youtube"),
                       thumb_url=data.get("thumbnail", ""),
@@ -1965,6 +2081,9 @@ class MusicPlayer(QMainWindow):
         """Пишем историю прослушиваний в конфиг — база для волны и миксов."""
         if not url:
             return
+        self._clean_wave_buffers()
+        self._played_urls.add(url)
+        self._played_songs.add(song_key(dict(title=title, uploader=uploader)))
         history = config.data.setdefault("history", [])
         history[:] = [entry for entry in history if entry.get("url") != url]
         history.insert(0, {
@@ -1978,22 +2097,87 @@ class MusicPlayer(QMainWindow):
         self._config_save_timer.start()
 
     def wave_profile(self):
-        """Анализ истории прослушиваний + сохранённых треков."""
-        entries = list(config.data.get("history") or [])
-        for tracks in (config.data.get("playlists") or {}).values():
-            if isinstance(tracks, list):
-                entries.extend(tracks)
-        return analyze_history(entries)
+        favorites = starred_tracks()[:100]
+        entries = favorites * 2 + list(config.data.get("history") or [])[:150]
+        entries = self.blocked.allowed(entries)
+        profile = analyze_history(entries, limit=len(entries))
+        profile.update(genre=config.data["wave_genre"], artist=config.data["wave_artist"])
+        return profile
 
     def _wave_source(self):
-        return "multi"
+        sources = config.data["wave_sources"]
+        return sources[0] if len(sources) == 1 else "multi"
 
-    def _wave_entries(self):
-        entries = list(config.data.get("history") or [])
-        for tracks in (config.data.get("playlists") or {}).values():
-            if isinstance(tracks, list):
-                entries.extend(tracks)
-        return entries
+    def _update_filters_icon(self):
+        self.btn_wave_filters.set_active(bool(config.data["wave_artist"] or config.data["wave_genre"]
+                                              or len(config.data["wave_sources"]) < len(ALL_SOURCES)))
+
+    def _wave_sources_label(self):
+        return join_messages([_source_label(s) for s in config.data["wave_sources"]], " + ")
+
+    def open_wave_filters(self):
+        panel = QDialog(self)
+        panel.setWindowTitle(tr("Фильтры волны"))
+        layout = QVBoxLayout(panel)
+        layout.setSpacing(10)
+        layout.addWidget(QLabel(tr("Жанр / вайб")))
+        genre = MenuCombo()
+        for key, label in WAVE_GENRES.items():
+            genre.addItem(tr(label), key)
+        genre.setCurrentIndex(genre.findData(config.data["wave_genre"]))
+        layout.addWidget(genre)
+        layout.addWidget(QLabel(tr("Волна по исполнителю")))
+        artist = QComboBox()
+        artist.setEditable(True)
+        artist.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        artist.addItems(self.wave_profile()["artists"])
+        artist.lineEdit().setMaxLength(100)
+        artist.lineEdit().setClearButtonEnabled(True)
+        artist.lineEdit().setPlaceholderText(tr("Любой исполнитель"))
+        artist.setEditText(config.data["wave_artist"])
+        layout.addWidget(artist)
+        layout.addWidget(QLabel(tr("Площадки для волны и миксов")))
+        row = QHBoxLayout()
+        checks = {}
+        for src in ALL_SOURCES:
+            box = QCheckBox(_source_label(src))
+            box.setChecked(src in config.data["wave_sources"])
+            checks[src] = box
+            row.addWidget(box)
+        layout.addLayout(row)
+        done = QPushButton(tr("Готово"))
+        done.setObjectName("Accent")
+        done.clicked.connect(panel.accept)
+        layout.addWidget(done)
+        debounce = QTimer(panel)
+        debounce.setSingleShot(True)
+
+        def apply_filters():
+            debounce.stop()
+            sources = [src for src, box in checks.items() if box.isChecked()]
+            for box in checks.values():
+                box.setEnabled(len(sources) > 1 or not box.isChecked())
+            updates = dict(wave_genre=genre.currentData(), wave_artist=artist.currentText().strip(),
+                           wave_sources=sources)
+            if all(config.data.get(k) == v for k, v in updates.items()):
+                return
+            changed = config.data["wave_sources"] != sources
+            config.data.update(updates)
+            self._update_filters_icon()
+            if changed:
+                self._reset_daily()
+            self.on_wave_mood_changed(None)
+
+        debounce.timeout.connect(apply_filters)
+        artist.editTextChanged.connect(lambda: debounce.start(350))
+        artist.activated.connect(apply_filters)
+        genre.currentIndexChanged.connect(apply_filters)
+        for box in checks.values():
+            box.toggled.connect(apply_filters)
+        apply_filters()
+        panel.exec()
+        apply_filters()
+        panel.deleteLater()
 
     def _remember_wave_recent(self, url=None):
         recent = list(config.data.get("wave_recent") or [])
@@ -2014,9 +2198,13 @@ class MusicPlayer(QMainWindow):
             self.start_wave()
 
     def start_wave(self):
+        # Invalidate delayed retries and queued stream_ready signals before searching.
+        self._cancel_preload()
+        self.stop_playback()
         self._wave_generation += 1
         self._wave_retry_count = 0
         self._wave_stream_errors = 0
+        self._wave_failed_source = None
         self._wave_request_id += 1
         self._wave_fetching = False
         self._wave_play_when_ready = False
@@ -2040,15 +2228,17 @@ class MusicPlayer(QMainWindow):
         self._search_queue_active = False
         self.btn_wave.setChecked(True)
         bind(self.btn_wave, tr("Стоп"))
-        src_label = _source_label(source)
+        src_label = self._wave_sources_label()
         bind(self.lbl_meta, tr("Волна · {} · {}", src_label, tr(MOODS[mood]['label'])), 'set_full_text')
         self.show_toast(tr("Моя волна ({}): {}", src_label, tr(MOODS[mood]['label'])))
         self._wave_fetch(play_when_ready=True)
 
     def stop_wave(self, notify=True):
+        self._cancel_preload()
         self._wave_active = False
-        if notify and (self._pending or {}).get("from_wave"):
+        if notify:
             self.stop_playback()
+            bind(self.lbl_title, tr("Ничего не играет"), "set_full_text")
         self._wave_generation += 1
         self._wave_request_id += 1
         self._wave_fetching = False
@@ -2071,8 +2261,14 @@ class MusicPlayer(QMainWindow):
         config.data["wave_mood"] = mood
         config.save()
         if self._wave_active:
+            self._cancel_preload()
+            self._wave_history.clear()
+            self._wave_history_pos = -1
+            if (self._pending or {}).get("from_wave") and not self._stream_has_played:
+                self.stop_playback()
             source = self._wave_source()
             self._wave_generation += 1
+            self._wave_failed_source = None
             self._wave_retry_count = 0
             self._wave_request_id += 1
             self._wave_fetching = False
@@ -2086,8 +2282,9 @@ class MusicPlayer(QMainWindow):
             self._wave_queries = build_wave_queries(
                 mood, self.wave_profile(), salt=int(time.time()), source=source)
             self._wave_query_index = 0
-            self.show_toast(tr("Настроение волны: {}", tr(MOODS[mood]['label'])))
-            self._wave_fetch(play_when_ready=not self.player.is_playing())
+            if _index is not None:
+                self.show_toast(tr("Настроение волны: {}", tr(MOODS[mood]['label'])))
+            self._wave_fetch(play_when_ready=not self._pending)
 
     def _next_wave_queries(self, count=4):
         mood = config.data.get("wave_mood", "any")
@@ -2099,37 +2296,63 @@ class MusicPlayer(QMainWindow):
         picked = []
         for offset in range(min(count, total)):
             picked.append(self._wave_queries[(self._wave_query_index + offset) % total])
-        self._wave_query_index = (self._wave_query_index + min(count, total)) % max(1, total)
+        self._wave_query_index = (self._wave_query_index + 1) % max(1, total)
         return picked
 
     def _wave_fetch(self, play_when_ready=False):
+        if play_when_ready:
+            self.btn_play.set_mode("loading")
+            bind(self.lbl_title, tr("Подбираю треки для волны…"), "set_full_text")
+            self.set_cover(None)
         if self._wave_fetching:
             self._wave_play_when_ready = self._wave_play_when_ready or play_when_ready
             return
         self._wave_fetching = True
         self._wave_play_when_ready = play_when_ready
         mood = config.data.get("wave_mood", "any")
-        source = self._wave_source()
         profile = self.wave_profile()
         queries = self._next_wave_queries(4)
-        seeds = wave_seeds(self._wave_entries(), mood=mood, source=source, limit=5)
+        sources = config.data["wave_sources"]
+        if self._wave_failed_source:
+            # Try another enabled provider for one request only.
+            sources = [s for s in sources if s != self._wave_failed_source] or sources
+            self._wave_failed_source = None
+        seeds = []
+        if not profile["artist"] and not profile["genre"] and "youtube" in sources:
+            seeds = wave_seeds(self.blocked.allowed(starred_tracks() + config.data["history"]), mood=mood)
 
+        # A provider may return the playlist itself, including the seed song.
+        # Apply the same exclusions before both fast_start and normal ranking.
+        excluded = list(self._wave_queue)
+        if not self._wave_history:
+            excluded.extend(config.data["playlists"].get(config.data["current_playlist"], []))
         self._wave_request_id += 1
         thread = WaveThread(
             queries=queries,
-            source=source,
+            source=sources,
             mood=mood,
             seed_urls=seeds,
-            recent_urls=self._wave_recent,
-            preferred_artists=profile.get("artists") or [],
+            recent_urls=self._wave_recent | self._played_urls | {t["url"] for t in excluded},
+            excluded_songs=self._played_songs | {song_key(t) for t in excluded},
+            preferred_artists=[clean_artist(profile["artist"]), *profile["artists"]]
+                              if profile["artist"] else profile["artists"],
+            fast_start=play_when_ready, blocked=self.blocked,
             request_id=self._wave_request_id,
         )
+        thread.worker.first_ready.connect(self._on_first_wave_track, Qt.ConnectionType.QueuedConnection)
         thread.worker.wave_ready.connect(
             self._on_wave_results, Qt.ConnectionType.QueuedConnection)
         thread.worker.wave_error.connect(
             self._on_wave_error, Qt.ConnectionType.QueuedConnection)
         self._wave_thread = thread
         self._keep_thread(thread)
+
+    def _on_first_wave_track(self, request_id, results):
+        if request_id != self._wave_request_id or not self._wave_active or not self._wave_play_when_ready:
+            return
+        self._wave_play_when_ready = False
+        self._wave_queue.extend(self.blocked.allowed(results))
+        self.wave_next(auto=True)
 
     def _on_wave_results(self, request_id, results):
         if request_id != self._wave_request_id:
@@ -2140,14 +2363,21 @@ class MusicPlayer(QMainWindow):
         if not self._wave_active:
             return
         queued_urls = {t.get("url") for t in self._wave_queue if t.get("url")}
+        songs = self._played_songs | {song_key(t) for t in self._wave_queue}
         fresh = []
-        for track in results or []:
+        for track in self.blocked.allowed(results or []):
+            key = song_key(track)
+            if key in songs or track.get("url") in self._played_urls:
+                continue
+            songs.add(key)
             url = track.get("url")
             if not url or url in self._wave_recent or url in queued_urls:
                 continue
             queued_urls.add(url)
             fresh.append(track)
         self._wave_queue.extend(fresh)
+        if not play_now:
+            self._preload_next()
         if fresh:
             self._wave_retry_count = 0
         if play_now:
@@ -2163,27 +2393,26 @@ class MusicPlayer(QMainWindow):
         if not self._wave_active:
             return
         generation = self._wave_generation
+        request_id = self._wave_request_id
         self._wave_retry_count += 1
         if self._wave_retry_count > 3:
             self._wave_retry_count = 0
             if play_when_ready:
                 self.stop_wave(notify=False)
-                self._pending = None
-                self._stream_direct_url = None
-                self._end_handled = False
+                self.stop_playback()
+                bind(self.lbl_title, tr("Ничего не играет"), "set_full_text")
                 self.btn_play.setEnabled(True)
-                self.btn_play.set_mode("play")
                 bind(self.lbl_meta, tr("Волна остановлена: не удалось подобрать треки"), 'set_full_text')
                 self.show_toast(tr("Волна остановлена: не удалось загрузить новые треки"), 3500)
                 return
             self.show_toast(tr("Волна: временно нет новых результатов, попробую позже"))
             QTimer.singleShot(12000, lambda: self._wave_fetch(play_when_ready)
                               if (self._wave_active and not self._wave_fetching
-                                  and generation == self._wave_generation) else None)
+                                  and request_id == self._wave_request_id and generation == self._wave_generation) else None)
             return
         QTimer.singleShot(1200, lambda: self._wave_fetch(play_when_ready)
                           if (self._wave_active and not self._wave_fetching
-                              and generation == self._wave_generation) else None)
+                              and request_id == self._wave_request_id and generation == self._wave_generation) else None)
 
     def _on_wave_error(self, request_id, err):
         if request_id != self._wave_request_id:
@@ -2200,6 +2429,86 @@ class MusicPlayer(QMainWindow):
             self.show_toast(tr("Волна: сеть недоступна, попробую позже"))
             self._retry_wave_fetch(play_when_ready=False)
 
+    def _clean_wave_buffers(self):
+        # Only completed downloads are registered. Never unlink a worker's open file.
+        keep = {self._stream_direct_url, self._preloaded[1] if self._preloaded else None}
+        for path in self._wave_files - keep:
+            try:
+                os.remove(path)
+            except PermissionError:
+                continue  # VLC may still be releasing the previous track.
+            except FileNotFoundError:
+                pass
+            self._wave_files.discard(path)
+
+    def _cancel_preload(self, keep_file=False):
+        self._waiting_daily = None
+        self._waiting_preload = False
+        self._preload_id += 1
+        if self._preload_thread:
+            self._preload_thread.requestInterruption()
+        self._preload_url = self._preloaded = None
+        if not keep_file:
+            self._clean_wave_buffers()
+
+    def _preload_next(self):
+        if self._shutdown_pending:
+            return
+        if self._wave_active and self._wave_queue:
+            track = self._wave_queue[0]
+        elif (self._pending or {}).get("daily") is not None and len(self._search_queue) > 1:
+            track = self._search_queue[(self._search_queue_index() + 1) % len(self._search_queue)]
+        else:
+            return
+        # Give the initial stream priority until it has been handed to VLC.
+        if self._pending and not self._stream_direct_url:
+            return
+        if self.blocked.matches(track) or self._preload_url == track["url"]:
+            return
+        self._cancel_preload()
+        self._preload_url = track["url"]
+        thumb = track.get("thumbnail")
+        if thumb:
+            self.request_thumbnails([(self._thumb_key(self._preload_url), thumb)])
+        thread = PreloadThread(track, self._preload_id, self._buffer_dir.name)
+        thread.ready.connect(self._preload_ready, Qt.ConnectionType.QueuedConnection)
+        thread.failed.connect(self._preload_failed, Qt.ConnectionType.QueuedConnection)
+        self._preload_thread = thread
+        self._keep_thread(thread)
+
+    def _preload_ready(self, generation, direct, title, duration, thumb):
+        if os.path.dirname(direct) == self._buffer_dir.name:
+            self._wave_files.add(direct)
+        if generation == self._preload_id and not self._shutdown_pending:
+            if thumb and not self._preloaded:
+                self.request_thumbnails([(self._thumb_key(self._preload_url), thumb)])
+            self._preloaded = (time.monotonic(), direct, title, duration, thumb)
+            if self._waiting_daily:
+                self._play_daily_track(self._waiting_daily)
+            elif self._waiting_preload:
+                self._waiting_preload = False
+                self.wave_next(auto=True)
+        self._clean_wave_buffers()
+
+    def _preload_failed(self, generation, error):
+        if generation != self._preload_id or self._shutdown_pending:
+            return
+        if self._waiting_daily:
+            track = self._waiting_daily
+            self._cancel_preload()
+            self._play_daily_track(track)
+            return
+        waiting = self._waiting_preload
+        if self._wave_queue and self._wave_queue[0]["url"] == self._preload_url:
+            self._wave_queue.pop(0)
+        self._cancel_preload()
+        if waiting:
+            self.wave_next(auto=True)
+        elif self._wave_queue:
+            self._preload_next()
+        elif self._wave_active and not self._wave_fetching:
+            self._retry_wave_fetch(False)
+
     def _play_wave_track(self, track):
         url = track.get("url")
         if not url:
@@ -2214,21 +2523,40 @@ class MusicPlayer(QMainWindow):
             source=track_source,
             thumb_url=track.get("thumbnail", ""),
             uploader=track.get("uploader", ""),
-            from_wave=True, provider_id=track.get("id", ""),
+            from_wave=True, provider_id=track.get("id", ""), metadata=track,
         )
         return True
 
     def wave_next(self, auto=False):
         if not self._wave_active:
             return False
-        if 0 <= self._wave_history_pos < len(self._wave_history) - 1:
+        if -1 <= self._wave_history_pos < len(self._wave_history) - 1:
             self._wave_history_pos += 1
             return self._play_wave_track(self._wave_history[self._wave_history_pos])
+        if self._wave_failed_source:
+            # The first result can fail before the rest of the batch arrives.
+            for i, candidate in enumerate(self._wave_queue):
+                if candidate.get("source") != self._wave_failed_source:
+                    self._wave_queue.insert(0, self._wave_queue.pop(i))
+                    self._wave_failed_source = None
+                    break
+            else:
+                self._wave_queue.clear()
         while self._wave_queue:
-            track = self._wave_queue.pop(0)
+            track = self._wave_queue[0]
             url = track.get("url")
-            if not url or url in self._wave_recent:
+            if not url or self.blocked.matches(track) or url in self._wave_recent or url in self._played_urls or song_key(track) in self._played_songs:
+                self._wave_queue.pop(0)
                 continue
+            if url == self._preload_url and not self._preloaded:
+                # Keep the head reserved. Repeated skips share the same resolver.
+                if not self._waiting_preload:
+                    self._waiting_preload = True
+                    self.stop_playback()
+                    self.btn_play.set_mode("loading")
+                    bind(self.lbl_title, tr("Открываю трек…"), "set_full_text")
+                return True
+            self._wave_queue.pop(0)
             self._remember_wave_recent(url)
             self._wave_history.append(track)
             if len(self._wave_history) > 50:
@@ -2238,6 +2566,8 @@ class MusicPlayer(QMainWindow):
             if len(self._wave_queue) <= 3:
                 self._wave_fetch(play_when_ready=False)
             return True
+        if self._pending:
+            self.stop_playback()
         self._wave_fetch(play_when_ready=True)
         return True
 
@@ -2258,10 +2588,164 @@ class MusicPlayer(QMainWindow):
         return True
 
     # --- авто-миксы ---
+    def _reset_daily(self):
+        self._daily_id += 1
+        if self._daily_thread:
+            self._daily_thread.requestInterruption()
+        self._daily_pending = self._daily_index = None
+        self._daily_failed.clear()
+        config.data["daily_mixes"] = {}
+        self._daily_start.start(500)
+
+    def _check_daily_date(self):
+        if config.data["daily_mixes"].get("date") != time.strftime("%Y-%m-%d"):
+            self._ensure_daily()
+
+    def _daily_lists(self):
+        cache = config.data["daily_mixes"]
+        today = time.strftime("%Y-%m-%d")
+        sources = config.data["wave_sources"]
+        lists = cache.get("tracks")
+        if (cache.get("date") != today or cache.get("sources") != sources
+                or not isinstance(lists, list) or len(lists) != 3
+                or any(not isinstance(rows, list) or any(
+                    not isinstance(t, dict) or not t.get("url") or t.get("source") not in sources
+                    for t in rows) for rows in lists)):
+            self._reset_daily()
+            lists = [[], [], []]
+            config.data["daily_mixes"] = dict(date=today, sources=list(sources), tracks=lists)
+        for rows in lists:
+            rows[:] = self.blocked.allowed(rows)
+        return lists
+
+    def _ensure_daily(self):
+        if self._shutdown_pending:
+            return
+        lists = self._daily_lists()
+        for i, status in enumerate(self.library_view.daily_cards):
+            text = tr("▶  {} треков", len(lists[i])) if lists[i] else (
+                tr("Повторить") if i in self._daily_failed else tr("Собираю микс…"))
+            bind(status, text)
+        if self._daily_index is not None:
+            return
+        index = self._daily_pending
+        if index is None:
+            index = next((i for i in range(3) if not lists[i] and i not in self._daily_failed), None)
+        if index is None:
+            return
+        self._daily_index = index
+        profile = self.wave_profile()
+        artists = profile["artists"]
+        day = int(time.strftime("%Y%m%d"))
+        anchor = artists[day % len(artists)] if artists else ""
+        mood = "any"
+        if index == 0:
+            queries = build_wave_queries(profile={"artists": artists}, salt=day)
+        elif index == 1:
+            tag = next((w for w in profile["keywords"] if w not in anchor), "")
+            queries = [f"{anchor} new releases".strip(), f"{tag} new music".strip(), *MOODS["any"]["tags"]]
+        else:
+            moods = [key for key, count in profile["moods"].items() if count] or MOOD_ORDER[1:]
+            mood = moods[day % len(moods)]
+            queries = [f"{anchor} {mood} music", *MOODS[mood]["tags"]]
+        excluded = {t["url"] for rows in lists for t in rows}
+        if index == 1:
+            excluded.update(t.get("url") for t in starred_tracks() + config.data["history"])
+        excluded_songs = {song_key(t) for rows in lists for t in rows}
+        if index == 1:
+            excluded_songs.update(song_key(t) for t in starred_tracks() + config.data["history"])
+        self._daily_id += 1
+        thread = WaveThread(queries, source=config.data["wave_sources"], mood=mood,
+                            recent_urls=excluded, excluded_songs=excluded_songs,
+                            preferred_artists=artists if index != 1 else [],
+                            request_id=self._daily_id, blocked=self.blocked)
+        thread.worker.wave_ready.connect(self._daily_ready, Qt.ConnectionType.QueuedConnection)
+        thread.worker.wave_error.connect(self._daily_error, Qt.ConnectionType.QueuedConnection)
+        self._daily_thread = thread
+        self._keep_thread(thread)
+
+    def _daily_error(self, request_id, message):
+        self._daily_ready(request_id, [])
+
+    def _daily_ready(self, request_id, tracks):
+        if self._shutdown_pending or request_id != self._daily_id:
+            return
+        lists = self._daily_lists()
+        if request_id != self._daily_id:
+            return
+        index = self._daily_index
+        self._daily_index = None
+        lists[index] = self.blocked.allowed(tracks)
+        if lists[index]:
+            config.save()
+        else:
+            self._daily_failed.add(index)
+        if self._daily_pending == index:
+            self._daily_pending = None
+            if lists[index] and self.root_stack.currentIndex() == 1 and self.library_view.currentIndex() == 0:
+                self.open_daily(index)
+            elif not lists[index]:
+                self.show_toast(tr("Не удалось собрать подборку"))
+        self._ensure_daily()
+
+    def open_daily(self, index):
+        tracks = [dict(t, daily=index) for t in self._daily_lists()[index]]
+        self._daily_pending = None
+        if not tracks:
+            self._daily_failed.discard(index)
+            self._daily_pending = index
+            self.show_toast(tr("Собираю микс…"))
+            self._ensure_daily()
+            return
+        self._active_search = None
+        self._search_in_progress = False
+        if self._search_thread:
+            self._search_thread.requestInterruption()
+        self._mix_generations = {k: v + 1 for k, v in self._mix_generations.items()}
+        bind(self.btn_search, tr("Найти"))
+        self.btn_search.setEnabled(True)
+        self.search_indicator.set_state("idle")
+        self.search_page.set_query_text("")
+        self.search_page.populate(tracks, title=tr("Микс дня №{}", index + 1))
+        self.open_search_page()
+        self.request_thumbnails([yt_video_id(t["url"]) or (t["url"], t.get("thumbnail")) for t in tracks], "search")
+
+    def _skip_hidden_daily(self):
+        url = (self._waiting_daily or self._pending)["url"]
+        queue = self._search_queue
+        pos = next((i for i, t in enumerate(queue) if t["url"] == url), 0)
+        pos = len(self.blocked.allowed(queue[:pos]))
+        if self._waiting_daily:
+            self._cancel_preload()
+        for rows in [queue, *self._daily_lists()]:
+            rows[:] = [t for t in rows if t["url"] != url and not self.blocked.matches(t)]
+        shown = self.search_page.track_data()
+        if shown and shown[0].get("daily") is not None:
+            self.search_page.populate([t for t in shown if t["url"] != url and not self.blocked.matches(t)])
+        if self._preload_url and not any(t["url"] == self._preload_url for t in queue):
+            self._cancel_preload()
+        if queue:
+            self._play_daily_track(queue[max(0, pos) % len(queue)])
+        else:
+            self._cancel_preload()
+            self.stop_playback()
+            self._search_queue_active = False
+
+    def _play_daily_track(self, track):
+        if self.blocked.matches(track):
+            return
+        if self._preload_url == track["url"] and not self._preloaded:
+            self.stop_playback()
+            self._waiting_daily = track
+            self.btn_play.set_mode("loading")
+            return
+        self.play_url(track["url"], track["title"], source=track["source"],
+                      thumb_url=track.get("thumbnail", ""), uploader=track.get("uploader", ""),
+                      provider_id=track.get("id", ""), daily=track["daily"])
+
     def open_mixes_menu(self):
         menu = QMenu(self)
-        source = self._wave_source()
-        src_label = _source_label(source)
+        src_label = self._wave_sources_label()
         bind(menu, tr("Авто-миксы по духу ({})", src_label), 'setToolTip')
         header = menu.addAction(tr("Авто-миксы по духу · {}", src_label))
         header.setEnabled(False)
@@ -2294,7 +2778,7 @@ class MusicPlayer(QMainWindow):
         queries = build_mix_queries(mood, self.wave_profile(), source=source)
         request_id = self._mix_generations.get(name, 0) + 1
         self._mix_generations[name] = request_id
-        thread = MixThread(name, queries, request_id, source=source)
+        thread = MixThread(name, queries, request_id, source=config.data["wave_sources"], blocked=self.blocked)
         thread.worker.mix_ready.connect(
             self.on_mix_ready, Qt.ConnectionType.QueuedConnection)
         thread.worker.mix_failed.connect(
@@ -2316,6 +2800,7 @@ class MusicPlayer(QMainWindow):
     def on_mix_ready(self, request_id, name, tracks):
         if request_id != self._mix_generations.get(name):
             return
+        tracks = self.blocked.allowed(tracks)
         if not tracks:
             self.on_mix_failed(request_id, name, tr("пустая подборка"))
             return
@@ -2714,6 +3199,9 @@ class MusicPlayer(QMainWindow):
             self.request_cover_search(search_items)
 
     def _apply_cached_thumbs(self, key):
+        self.profile.refresh_cover(key, self._thumbs_small.get(key))
+        for art in self.search_page.avatars.get(key, []):
+            art.setPixmap(self._thumbs_small.get(key))
         pixmap = self._thumbs_small.get(key)
         for widget in (self.track_list, self.library_track_list, self.search_page.result_list):
             for row in range(widget.count()):
@@ -2842,13 +3330,44 @@ class MusicPlayer(QMainWindow):
     # ------------------------------------------------------------------
     # Воспроизведение
     # ------------------------------------------------------------------
+    def open_profile(self, track, album=False):
+        if track and artist_name(track.get("uploader")):
+            self.profile.open(track, album)
+
+    def _display_metadata(self, local):
+        name = artist_name(self._pending.get("uploader"))
+        album = self._pending.get("album", "")
+        self.lbl_album.set_full_text(album)
+        self.lbl_album.setVisible(bool(album) and self.root_stack.currentIndex() == 0)
+        parts = [name] if name else []
+        parts.append(_source_label("local" if local else self._pending.get("source")))
+        if self._wave_active:
+            parts.append(tr(MOODS[config.data.get("wave_mood", "any")]["label"]))
+        bind(self.lbl_meta, join_messages(parts), 'set_full_text')
+        if name:
+            link_label(self.lbl_meta, lambda: self.open_profile(self._pending))
+        else:
+            self.lbl_meta.unsetCursor()
+            self.lbl_meta.setStyleSheet("")
+
+    def _stream_tags(self, generation, info):
+        if generation == self._stream_generation and self._pending:
+            self._pending.update(details(info))
+            if info.get("artist"):
+                self._pending["uploader"] = info["artist"]
+            if self._stream_direct_url:
+                self._display_metadata(is_local_path(self._stream_direct_url))
+
     def play_url(self, url, title, source="youtube", thumb_url="", uploader="",
                  *, from_wave=False, retry=0, resume=0, paused=False, online_only=False,
-                 provider_id=""):
+                 provider_id="", daily=None, metadata=None):
         if not url or self._shutdown_pending:
             return
         if self._wave_active and not from_wave:
             self.stop_wave(notify=False)
+        if not from_wave and self._preload_url and (daily is None or url != self._preload_url):
+            self._cancel_preload()
+        self._waiting_preload = False
         self._stream_generation += 1
         request_id = self._stream_generation
         if self._stream_thread is not None:
@@ -2858,21 +3377,40 @@ class MusicPlayer(QMainWindow):
         self._stream_retries = retry
         self._resume_at = self._last_position = max(0, resume)
         self._resume_paused = paused
-        self._pending = dict(url=url, title=title or tr("Трек"), source=source, request_id=request_id,
+        tags = details(metadata or {}) or next((details(t) for t in [*self._search_queue, self._pending or {},
+                    *config.data["playlists"].get(config.data["current_playlist"], []),
+                    *config.data["favorites"]] if t.get("url") == url and t.get("album")), {})
+        self.lbl_meta.unsetCursor()
+        self.lbl_meta.setStyleSheet("")
+        self.lbl_meta.mousePressEvent = lambda event: event.ignore()
+        self.lbl_album.set_full_text("")
+        self.lbl_album.hide()
+        self._pending = dict(url=url, original_title=title, daily=daily, title=title or tr("Трек"), source=source, request_id=request_id,
                              thumb_url=thumb_url or "", uploader=uploader or "", from_wave=from_wave,
-                             provider_id=provider_id)
+                             provider_id=provider_id, **tags)
         self._stream_direct_url = None
         self._stream_has_played = False
         self._end_handled = True
         self.track_list.itemDelegate().set_playing(False)
         self._playing_url = url
+        self._refresh_ratings()
         self.track_list.viewport().update()
-        thread = StreamThread(url, title, request_id, provider_id, online_only)
-        thread.worker.stream_ready.connect(self.on_stream_ready, Qt.ConnectionType.QueuedConnection)
-        thread.worker.duration_ready.connect(self._on_local_duration, Qt.ConnectionType.QueuedConnection)
-        thread.worker.stream_error.connect(self.on_stream_error, Qt.ConnectionType.QueuedConnection)
-        self._stream_thread = thread
-        self._keep_thread(thread)
+        cached = self._preloaded if (from_wave or daily is not None) and not retry and url == self._preload_url else None
+        if url == self._preload_url:
+            self._cancel_preload(keep_file=bool(cached))
+        if cached and time.monotonic() - cached[0] > 600 and not is_local_path(cached[1]):
+            cached = None
+        if not cached:
+            thread = StreamThread(url, title, request_id, provider_id, online_only)
+            thread.worker.folder = self._buffer_dir.name
+            thread.worker.artist = uploader
+            thread.worker.retry = 0 if online_only and retry == 1 else retry
+            thread.worker.tags_ready.connect(self._stream_tags, Qt.ConnectionType.QueuedConnection)
+            thread.worker.stream_ready.connect(self.on_stream_ready, Qt.ConnectionType.QueuedConnection)
+            thread.worker.duration_ready.connect(self._on_local_duration, Qt.ConnectionType.QueuedConnection)
+            thread.worker.stream_error.connect(self.on_stream_error, Qt.ConnectionType.QueuedConnection)
+            self._stream_thread = thread
+            self._keep_thread(thread)
 
         self.btn_play.setEnabled(True)
         self.btn_play.set_mode("loading")
@@ -2880,6 +3418,8 @@ class MusicPlayer(QMainWindow):
         bind(self.lbl_meta, tr("Повторное подключение…") if retry else tr("Открываю трек…"), 'set_full_text')
         self._set_now_playing_bar(title or "")
         self.search_page.refresh_playing()
+        for card in self.profile.cards:
+            card.refresh_playing(url)
         self.lbl_time_now.setText(fmt_time(self._resume_at))
         self.lbl_time_total.setText("--:--")
         self.seek_slider.setRange(0, 0)
@@ -2888,20 +3428,51 @@ class MusicPlayer(QMainWindow):
         key = self._thumb_key(url)
         self.set_cover(self._thumbs.get(key) or self._thumbs_small.get(key))
 
+        if cached:
+            self.on_stream_ready(request_id, *cached[1:])
+
     def _on_local_duration(self, request_id, seconds):
         if self._pending and request_id == self._stream_generation:
             self._pending["duration_sec"] = seconds
 
     def on_stream_ready(self, request_id, direct_url, real_title, duration_sec=0, thumb_url=""):
+        if os.path.dirname(direct_url) == self._buffer_dir.name:
+            self._wave_files.add(direct_url)
         if self._pending is None or request_id != self._stream_generation:
+            return
+        # Some providers return the artist and title only at stream resolution.
+        pending = self._pending
+        if (pending.get("from_wave") or pending.get("daily") is not None) and self.blocked.matches(
+                dict(pending, title=real_title or pending["title"])):
+            if pending.get("from_wave"):
+                if 0 <= self._wave_history_pos < len(self._wave_history):
+                    self._wave_history.pop(self._wave_history_pos)
+                    self._wave_history_pos -= 1
+                self.wave_next()
+            else:
+                self._skip_hidden_daily()
             return
         if self._pending.get("from_wave") and duration_sec > WAVE_MAX_DURATION:
             self._handle_wave_track_failure(tr("Трек слишком длинный"))
             return
-        self.player.open(direct_url)
-        self._lyrics_on_track_change(cache_only=is_local_path(direct_url))
-        self._last_progress = time.monotonic()
+        if self._pending.get("from_wave") and 0 < duration_sec < WAVE_MIN_DURATION:
+            self._handle_wave_track_failure(tr("Трек слишком короткий"))
+            return
+        if (self._pending.get("source") == "vk" and direct_url.startswith(("https://", "http://"))
+                and ".m3u8" in direct_url):
+            from network_engine import _VK_WEB_UA
+            self.player.open(direct_url, (":http-user-agent=" + _VK_WEB_UA,
+                                          ":http-referrer=https://vk.com/", ":network-caching=650"))
+        else:
+            self.player.open(direct_url)
+        buffered = os.path.dirname(direct_url) == self._buffer_dir.name
+        local = is_local_path(direct_url) and not buffered
+        self._lyrics_on_track_change(cache_only=local)
         self._stream_direct_url = direct_url
+        self._clean_wave_buffers()
+        if self._pending.get("from_wave") or self._pending.get("daily") is not None:
+            self._preload_next()
+        self._last_progress = time.monotonic()
         self._stream_started_at = time.monotonic()
         self._stream_has_played = False
 
@@ -2913,20 +3484,7 @@ class MusicPlayer(QMainWindow):
             self._pending["title"] = real_title or self._pending.get("title")
             self._playing_url = self._pending.get("url")
             self._pending["duration_sec"] = max(0, int(duration_sec or 0))
-            if self._wave_active:
-                mood = config.data.get("wave_mood", "any")
-                src_label = _source_label(self._pending.get("source"))
-                meta_parts = [tr("Волна · {} · {}", src_label, tr(MOODS[mood]['label']))]
-                if self._pending.get("uploader"):
-                    meta_parts.append(self._pending["uploader"])
-            else:
-                meta_parts = []
-                if self._pending.get("uploader"):
-                    meta_parts.append(self._pending["uploader"])
-                meta_parts.append(config.data.get("current_playlist") or "Default")
-            if is_local_path(direct_url):
-                meta_parts.insert(0, _source_label("local"))
-            bind(self.lbl_meta, join_messages(meta_parts), 'set_full_text')
+            self._display_metadata(local)
 
         if duration_sec > 0:
             total_ms = int(round(duration_sec * 1000))
@@ -2936,14 +3494,15 @@ class MusicPlayer(QMainWindow):
         bind(self.lbl_title, clean_track_title(real_title) or tr("Трек"), 'set_full_text')
         pending = self._pending or {}
         shown_title = (real_title or pending.get("title") or tr("Трек")).strip()
-        shown_uploader = str(pending.get("uploader") or "").strip()
+        shown_uploader = artist_name(pending.get("uploader"))
         self._set_now_playing_bar(
             f"{shown_uploader} — {shown_title}" if shown_uploader else shown_title)
+        self._refresh_ratings()
         self._refresh_playing()
         self._refresh_tracks_page_if_visible()
 
         playing_url = self._playing_url or ""
-        local_path = direct_url if is_local_path(direct_url) else ""
+        local_path = direct_url if local else ""
         resolved_thumb = thumb_url or pending.get("thumb_url") or ""
         self._update_cover_for_track(
             playing_url, shown_title, resolved_thumb,
@@ -2970,16 +3529,14 @@ class MusicPlayer(QMainWindow):
                            or "cookies" in low)
         self._wave_stream_errors += 1
         max_errors = 5
+        if len(config.data["wave_sources"]) > 1:
+            self._wave_failed_source = (self._pending or {}).get("source")
+            is_global_block = False
         if is_global_block or self._wave_stream_errors >= max_errors:
             self.stop_wave(notify=False)
-            self._set_now_playing_bar("")
-            self._pending = None
-            self._stream_direct_url = None
-            self._stream_started_at = 0.0
-            self._stream_has_played = False
-            self._end_handled = False
+            self.stop_playback()
+            bind(self.lbl_title, tr("Ничего не играет"), "set_full_text")
             self.btn_play.setEnabled(True)
-            self.btn_play.set_mode("play")
             if is_global_block:
                 bind(self.lbl_meta, tr("YouTube требует cookies / вход (проверка «не бот»)"), 'set_full_text')
                 self.show_toast(tr("YouTube заблокировал поток (нужен cookies.txt или другой VPN/прокси)"), 4500)
@@ -2991,16 +3548,21 @@ class MusicPlayer(QMainWindow):
         bind(self.lbl_meta, tr("Трек недоступен, подбираю следующий…"), 'set_full_text')
         if self._wave_stream_errors == 1:
             self.show_toast(tr("Трек недоступен, переключаю на следующий…"))
-        if self._wave_stream_errors >= 3 and self._wave_queue:
-            self._wave_queue.clear()
         self.wave_next(auto=True)
 
     def on_stream_error(self, request_id, err):
         if self._pending is None or request_id != self._stream_generation:
             return
         track = self._pending
+        if (track.get("source") != "vk" and self._wave_active and track.get("from_wave") and not self._stream_has_played
+                and not self._last_position and not is_local_path(self._stream_direct_url)):
+            # Skip an unplayable recommendation. Keep retries for interrupted
+            # playback and for a local copy that can be reopened online.
+            self._handle_wave_track_failure(str(err))
+            return
         if not is_local_path(track["url"]) and self._stream_retries < 2:
-            force_online = bool(self._stream_direct_url and is_local_path(self._stream_direct_url))
+            force_online = bool(self._stream_direct_url and is_local_path(self._stream_direct_url)
+                                and os.path.dirname(self._stream_direct_url) != self._buffer_dir.name)
             self._stream_generation += 1
             gen = self._stream_generation
             self.player.reset(gen)
@@ -3014,7 +3576,7 @@ class MusicPlayer(QMainWindow):
                                   track["thumb_url"], track["uploader"],
                                   from_wave=track["from_wave"], retry=self._stream_retries+1,
                                   resume=self._last_position, paused=self._resume_paused,
-                                  online_only=force_online, provider_id=track.get("provider_id", ""))
+                                  online_only=force_online, daily=track.get("daily"), provider_id=track.get("provider_id", ""))
             QTimer.singleShot(750*(1+self._stream_retries), retry)
             return
         if self._wave_active:
@@ -3050,6 +3612,10 @@ class MusicPlayer(QMainWindow):
                       uploader=data.get("uploader", ""), provider_id=data.get("id", ""))
 
     def toggle_play(self):
+        # During Wave lookup only its Stop button cancels the request. Media keys
+        # and Play must never fall through to the selected playlist row.
+        if self._waiting_daily or (self._wave_active and (not self._pending or self.btn_play.mode() == "loading")):
+            return
         if self.btn_play.mode() == "loading":
             self.stop_playback()
             return
@@ -3060,10 +3626,15 @@ class MusicPlayer(QMainWindow):
         except Exception:
             pass
 
+        if self._wave_active and state not in (vlc.State.Playing, vlc.State.Paused, vlc.State.Buffering):
+            if state == vlc.State.Ended:
+                self.wave_next()
+            return
+
         if getattr(self, "_retry_track", None) and not self._pending:
             t, self._retry_track = self._retry_track, None
             self.play_url(t["url"], t["title"], t["source"], t["thumb_url"], t["uploader"],
-                          provider_id=t.get("provider_id", ""))
+                          provider_id=t.get("provider_id", ""), daily=t.get("daily"))
             return
         if self.player.is_playing():
             self.player.pause()
@@ -3082,7 +3653,7 @@ class MusicPlayer(QMainWindow):
                 source=self._pending.get("source", "youtube"),
                 thumb_url=self._pending.get("thumb_url", ""),
                 uploader=self._pending.get("uploader", ""),
-                provider_id=self._pending.get("provider_id", ""),
+                provider_id=self._pending.get("provider_id", ""), daily=self._pending.get("daily"),
             )
             return
 
@@ -3139,6 +3710,8 @@ class MusicPlayer(QMainWindow):
         return True
 
     def next_track(self, auto=False):
+        if self._waiting_daily:
+            return True
         if self._wave_active:
             return self.wave_next(auto=auto)
         if self._search_queue_active and self._search_queue:
@@ -3150,7 +3723,7 @@ class MusicPlayer(QMainWindow):
                                   track.get("title") or tr("Трек"),
                                   source=track.get("source", "youtube"),
                                   thumb_url=track.get("thumbnail", ""),
-                                  uploader=track.get("uploader", ""), provider_id=track.get("id", ""))
+                                  uploader=track.get("uploader", ""), provider_id=track.get("id", ""), daily=track.get("daily"))
                     return True
             return self._play_next_search(1, auto=auto)
         if auto and self._repeat_mode == "one":
@@ -3204,6 +3777,9 @@ class MusicPlayer(QMainWindow):
                     return False
                 target = 0
         track = self._search_queue[target]
+        if track.get("daily") is not None:
+            self._play_daily_track(track)
+            return True
         url = str(track.get("url") or "")
         if not url:
             return False
@@ -3243,6 +3819,7 @@ class MusicPlayer(QMainWindow):
         self.player.reset(self._stream_generation)
         self.track_list.itemDelegate().set_playing(False)
         self._playing_url = None
+        self._refresh_ratings()
         self._retry_track = None
         self._refresh_playing()
         self._refresh_tracks_page_if_visible()
@@ -3313,7 +3890,7 @@ class MusicPlayer(QMainWindow):
                 return
             self._end_handled = True
             duration = self._pending.get("duration_sec", 0)*1000
-            if (not self._stream_has_played and duration > 2000 or
+            if (not self._stream_has_played and (duration > 2000 or self._pending.get("source") == "vk") or
                     duration > 10000 and self._last_position + 6500 < duration
                     and not is_local_path(self._stream_direct_url)):
                 self.on_stream_error(self._stream_generation, tr("Поток прерван"))

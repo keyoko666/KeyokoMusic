@@ -74,6 +74,13 @@ def main():
             operations = {"search_tracks": net.search_tracks, "get_stream_url": net.get_stream_url,
                           "download_audio": net.download_audio, "get_mix_tracks": net.get_mix_tracks}
             value = operations[name](*args, **options)
+            # Signed CDN URLs travel only over the private job pipe.
+            if isinstance(value, list):
+                for row in value:
+                    if isinstance(row, dict) and row.get("source") == "vk":
+                        ids = net.vk_ids(row.get("url"))
+                        if ids and (stream := net._vk_cached_stream(*ids)):
+                            row["_vk_direct"] = stream["stream_url"]
             if not value and net.get_last_vk_error():
                 raise RuntimeError(net.get_last_vk_error())
         reply = [True, value]

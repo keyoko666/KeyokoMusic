@@ -72,8 +72,8 @@ class AudioEngine(QThread):
         self.generation = generation
         self.commands.put((generation, "reset", None if args is None else tuple(args)))
 
-    def open(self, url):
-        self.commands.put((self.generation, "open", url))
+    def open(self, url, options=()):
+        self.commands.put((self.generation, "open", (url, tuple(options))))
 
     def _call(self, name, *args):
         self.commands.put((self.generation, name, args))
@@ -155,7 +155,7 @@ class AudioEngine(QThread):
                             instance = vlc.Instance("--quiet", "--no-video", *self.args)
                         if player is None:
                             player = instance.media_player_new()
-                        attach_media(instance, player, args)
+                        attach_media(instance, player, *args)
                         player.audio_set_volume(self.volume)
                         if gen != self.generation:
                             continue

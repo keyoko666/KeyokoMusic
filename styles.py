@@ -670,19 +670,9 @@ def build_stylesheet(font_family, font_size, panel_transparency=0, theme=None,
         "__TEXT_FAINT__": theme["text_dim"],
         "__TEXT__": theme["text"],
         "__POPUP_BG__": theme["popup_bg"],
-        "__SKULL_VOL__": icon_path(theme["skull_vol"]).replace("\\", "/"),
     }
 
     sheet = STATIC_QSS
-    cfg = get_config()
-    if (cfg is None or cfg.data.get("custom_sliders", True)) and os.path.isfile(icon_path(theme["skull_vol"])):
-        sheet += """
-QSlider#Volume::handle:horizontal, QSlider#Volume::handle:horizontal:hover {
-    image: url("__SKULL_VOL__");
-    width: 16px; height: 16px; margin: -6px 0;
-    background: transparent; border: none; border-radius: 0;
-}
-"""
     for token, value in replacements.items():
         sheet = sheet.replace(token, value)
 

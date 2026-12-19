@@ -20,6 +20,8 @@ from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget,
                              QVBoxLayout, QWidget)
 
 
+from profile_page import Tile, _source_label
+from catalog import unique_artists
 from widgets import RowButton, SongCard, StarButton
 
 ROW_H = 68
@@ -56,9 +58,13 @@ class SearchRow(SongCard):
         self.owner, self.item = owner, item
         track = track if isinstance(track, dict) else {}
         url = str(track.get("url") or "")
+        from catalog import details
         self.data = {
+            **details(track),
             "id": str(track.get("id") or ""),
             "index": index,
+            "daily": track.get("daily"),
+            "duration_sec": track.get("duration_sec", 0),
             "title": track.get("title") or tr("Без названия"),
             "url": url,
             "uploader": track.get("uploader", ""),
@@ -160,6 +166,17 @@ class SearchPage(QWidget):
         outer.addLayout(search_row)
 
         # --- тело: список результатов (0) или строка-статус (1) ---
+        tabs = QHBoxLayout()
+        self.tabs = []
+        for label in ("Треки", "Исполнители"):
+            button = _button(tr(label), "Source")
+            button.setCheckable(True)
+            button.clicked.connect(lambda _, b=button: self.select_tab(b))
+            tabs.addWidget(button)
+            self.tabs.append(button)
+        tabs.addStretch()
+        self.tabs[0].setChecked(True)
+        outer.addLayout(tabs)
         self.stack = QStackedWidget()
         self.result_list = QListWidget()
         self.result_list.setSpacing(3)
@@ -168,6 +185,38 @@ class SearchPage(QWidget):
         self.message = _label("", "Muted", Qt.AlignmentFlag.AlignCenter)
         self.stack.addWidget(self.message)           # 1 — статус/пусто
         outer.addWidget(self.stack, 1)
+        self.artists = QListWidget()
+        self.stack.addWidget(self.artists)
+        self.avatars = {}
+
+    def select_tab(self, selected):
+        for button in self.tabs:
+            button.setChecked(button is selected)
+        if self.result_list.count():
+            self.display_results()
+
+    def display_results(self):
+        if not self.tabs[1].isChecked():
+            self.stack.setCurrentIndex(0)
+            return
+        self.avatars.clear()
+        self.artists.clear()
+        for artist in unique_artists(self.track_data()):
+            item = QListWidgetItem()
+            item.setSizeHint(QSize(240, 78))
+            self.artists.addItem(item)
+            tile = Tile(artist["uploader"], _source_label(artist["source"]), 54,
+                        lambda a=artist: self.owner.open_profile(a), avatar=True, horizontal=True)
+            self.artists.setItemWidget(item, tile)
+            if artist.get("avatar"):
+                key = "profile:" + artist["avatar"]
+                self.avatars.setdefault(key, []).append(tile.art)
+                tile.art.setPixmap(self.owner._small_thumb_pixmap(key))
+        if not self.artists.count():
+            self._set_message(tr("Нет исполнителей"))
+            return
+        self.stack.setCurrentIndex(2)
+        self.owner.request_thumbnails([(key, key[8:]) for key in self.avatars], "profile")
 
     # ------------------------------------------------------------------
     # Внутреннее
@@ -224,7 +273,7 @@ class SearchPage(QWidget):
             item.setSizeHint(QSize(240, ROW_H))
             self.result_list.addItem(item)
             self.result_list.setItemWidget(item, SearchRow(self.owner, item, index, track))
-        self.stack.setCurrentIndex(0)
+        self.display_results()
     def populate(self, tracks, title=None, subtitle=None):
         """Строит строки результатов: обычные QWidget, БЕЗ делегатов."""
         self.result_list.clear()
@@ -241,7 +290,7 @@ class SearchPage(QWidget):
         bind(self.count_label, subtitle or tr("Треков · {}", len(tracks)))
         self.set_searching(False)
         if tracks:
-            self.stack.setCurrentIndex(0)
+            self.display_results()
         else:
             self._set_message(tr("Ничего не найдено"))
 

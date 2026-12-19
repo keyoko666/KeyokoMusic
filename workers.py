@@ -22,11 +22,11 @@ import requests
 from network_engine import (download_audio, get_last_vk_error, get_mix_tracks,
                             get_stream_url, search_tracks)
 
-from common import (USER_AGENT, _format_entry_duration,
+from common import (song_key, USER_AGENT, _format_entry_duration,
                     detect_url_source, is_local_path, requests_proxies,
                     search_entry_url, yt_video_id)
 
-from PyQt6.QtCore import QObject, QThread, pyqtSignal
+from PyQt6.QtCore import QObject, QThread, Qt, pyqtSignal
 from common import (get_config, get_proxy_url, find_local_track, local_file_duration_sec,
                     find_downloaded_track)
 from isolated_job import run_job
@@ -38,9 +38,24 @@ def network_call(func, *args, **kwargs):
     cancel = kwargs.pop("cancel", thread.isInterruptionRequested)
     timeout = kwargs.pop("timeout", 20)
     kwargs.setdefault("proxy", get_proxy_url())
-    return run_job(func.__name__, args, kwargs, token=get_config().data.get("vk_token", ""),
+    import network_engine as net
+    if func is get_stream_url and args and ("vk.ru/" in args[0] or "vk.com/" in args[0]):
+        # Consume once so a failed playback retries through a fresh resolver.
+        cached = net.take_vk_stream(args[0])
+        if cached:
+            return cached
+    result = run_job(func.__name__, args, kwargs, token=get_config().data.get("vk_token", ""),
                    timeout=timeout, cancel=cancel)
+    if isinstance(result, list):
+        for row in result:
+            if isinstance(row, dict) and (direct := row.pop("_vk_direct", None)):
+                ids = net.vk_ids(row.get("url"))
+                if ids:
+                    net._vk_cache_stream(*ids, direct, row)
+    return result
 
+
+from catalog import priority, details
 
 ALL_SOURCES = ("youtube", "soundcloud", "vk")
 
@@ -111,8 +126,13 @@ MOODS = {
     },
 }
 
-WAVE_MIN_DURATION = 40
-WAVE_MAX_DURATION = 900  # максимум 15 минут для волны и миксов
+WAVE_GENRES = {
+    "": "Все", "rock metal": "Рок / Метал", "phonk electronic": "Фонк / Электроника",
+    "rap hip hop": "Рэп / Хип-хоп", "pop": "Поп", "indie alternative": "Инди / Альтернатива",
+    "lofi chill": "Lo-Fi / Чилл",
+}
+WAVE_MIN_DURATION = 45
+WAVE_MAX_DURATION = 600
 
 _WAVE_BAD_TITLE_RE = re.compile(
     r"(?:\b\d+\s*(?:h|hr|hrs|hour|hours|ч|час|часа|часов)\b"
@@ -139,11 +159,12 @@ def is_valid_wave_track(entry):
     if not title or _WAVE_BAD_TITLE_RE.search(title):
         return False
 
-    raw_dur = entry.get("duration")
-    if isinstance(raw_dur, (int, float)) and raw_dur > 0:
-        if raw_dur < WAVE_MIN_DURATION or raw_dur > WAVE_MAX_DURATION:
-            return False
-    return True
+    if entry.get("is_live"):
+        return False
+    try:
+        return WAVE_MIN_DURATION <= float(entry.get("duration") or 0) <= WAVE_MAX_DURATION
+    except (ValueError, TypeError):
+        return False
 
 
 def wave_seeds(entries, mood="any", source="youtube", limit=5):
@@ -160,7 +181,8 @@ def wave_seeds(entries, mood="any", source="youtube", limit=5):
         entry_source = detect_url_source(url, entry.get("source", "youtube"))
         if source != "multi" and entry_source != source:
             continue
-        if not is_valid_wave_track({"url": url, "title": entry.get("title", "")}):
+        # A seed is a search hint, not a playable result. History has no duration.
+        if not url.startswith(("https://", "http://")) or _WAVE_BAD_TITLE_RE.search(str(entry.get("title", ""))):
             continue
         seen.add(url)
         text = f"{entry.get('title') or ''} {entry.get('uploader') or ''}"
@@ -235,7 +257,7 @@ def clean_artist(name):
     for junk in ("- topic", "topic", "vevo", "official", "music", "records",
                  "channel", "видео", "клипы", "канал", "музыка", "label"):
         text = text.replace(junk, " ")
-    text = re.sub(r"[^0-9a-zа-яё &]", " ", text)
+    text = re.sub(r"[^\w &]", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text
 
@@ -253,7 +275,7 @@ def analyze_history(entries, limit=150):
         mood = detect_mood(title + " " + uploader)
         if mood:
             moods[mood] += 1
-        artist = clean_artist(uploader)
+        artist = clean_artist(title.split(" - ", 1)[0] if " - " in title else uploader)
         if artist:
             artists[artist] = artists.get(artist, 0) + 1
         for word in re.findall(r"[0-9a-zа-яё]{3,}", title.lower()):
@@ -281,30 +303,21 @@ def build_wave_queries(mood="any", profile=None, salt=0, source="youtube"):
     profile = profile or {"artists": [], "keywords": []}
     mood_info = MOODS.get(mood, MOODS["any"])
     tags = _tags_for_source(mood_info, source)
-    queries = []
-
-    for artist in (profile.get("artists") or [])[:3]:
-        if source == "soundcloud":
-            queries.append(f"{artist} {tags[0]}" if mood != "any" else artist)
-        elif source == "vk":
-            queries.append(artist if mood == "any" else f"{artist} {tags[0]}")
-        else:
-            queries.append(f"{artist} official audio" if mood == "any" else f"{artist} {tags[0]}")
-
-    keywords = profile.get("keywords") or []
-    if keywords:
-        joined = " ".join(keywords[:2])
-        queries.append(joined)
-        queries.append(f"{joined} {tags[0]}")
-
-    queries.extend(tags)
-    queries = [q for q in dict.fromkeys(queries) if q.strip()]
-    if not queries:
-        queries = list(tags) or ["music track"]
-    if salt and len(queries) > 1:
-        shift = salt % len(queries)
-        queries = queries[shift:] + queries[:shift]
-    return queries
+    focus = profile.get("artist", "")
+    genre = profile.get("genre", "")
+    artists = list(profile.get("artists") or [])
+    random.Random(salt).shuffle(artists)
+    vibe = mood if mood != "any" else ""
+    base = " ".join(filter(None, (focus, genre, vibe)))
+    queries = [base] if focus or (base and not artists) else []
+    queries.extend(f"{base} {artist}".strip() for artist in artists if artist != focus.casefold())
+    if focus or genre:
+        queries.append(base)
+        queries.extend(f"{base} {suffix}" for suffix in ("official audio", "new single", "remix"))
+    else:
+        queries.extend(f"{word} {vibe}".strip() for word in profile.get("keywords", [])[:2])
+        queries.extend(tags)
+    return list(dict.fromkeys(queries))
 
 
 def build_mix_queries(mood, profile=None, source="youtube"):
@@ -351,6 +364,7 @@ class SearchWorker(QObject):
                 if not url:
                     continue
                 results.append({
+                    **details(entry),
                     "title": entry.get("title") or "Unknown",
                     "url": url,
                     "duration": _format_entry_duration(entry),
@@ -415,6 +429,7 @@ class MultiSearchWorker(QObject):
                         if not url:
                             continue
                         buckets[src].append({
+                            **details(entry),
                             "id": str(entry.get("id") or ""),
                             "title": entry.get("title") or "Unknown",
                             "url": url,
@@ -430,7 +445,7 @@ class MultiSearchWorker(QObject):
                         self.partial.emit(request_id, src, buckets[src], error)
             if thread.isInterruptionRequested():
                 return
-            self.search_finished.emit(request_id, [t for rows in buckets.values() for t in rows])
+            self.search_finished.emit(request_id, sorted([t for rows in buckets.values() for t in rows], key=priority, reverse=True))
         except Exception as exc:
             if not thread.isInterruptionRequested():
                 self.search_error.emit(request_id, str(exc))
@@ -449,7 +464,97 @@ class MultiSearchThread(QThread):
 
 
 # --- ПОТОК ИЗВЛЕЧЕНИЯ АУДИО (через network_engine) ---
+def _buffer_vk(url, folder, cancel):
+    from network_engine import _VK_WEB_UA
+    headers = {"User-Agent": _VK_WEB_UA, "Referer": "https://vk.com/"}
+    path = None
+    limit = 64 * 1024 * 1024
+    deadline = time.monotonic() + 22
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            with session.get(url, headers=headers, proxies=requests_proxies(), stream=True,
+                             timeout=(4, 5)) as response:
+                response.raise_for_status()
+                size = int(response.headers.get("Content-Length", 0))
+                if size > limit or response.status_code != 200:
+                    raise ValueError("Invalid VK response size or status")
+                with NamedTemporaryFile(dir=folder, delete=False) as out:
+                    path = Path(out.name)
+                    for chunk in response.iter_content(65536):
+                        if cancel() or time.monotonic() > deadline or out.tell() + len(chunk) > limit:
+                            raise TimeoutError("VK buffer interrupted")
+                        if not out.tell():
+                            if chunk.startswith(b"#EXTM3U"):
+                                return url
+                            if chunk.lstrip().startswith((b"<", b"{", b"[")):
+                                raise ValueError("Non-audio VK response")
+                        out.write(chunk)
+                    if out.tell() < 1024 or (size and size != out.tell()):
+                        raise ValueError("Incomplete VK stream")
+                result, path = str(path), None
+                return result
+    finally:
+        if path:
+            path.unlink(missing_ok=True)
+
+
+def _same_recording(row, artist, title, duration):
+    def words(value):
+        return re.findall(r"\w+", (value or "").casefold())
+    candidate = words(row.get("title"))
+    credits = words(row.get("artist")) + candidate
+    length = row.get("duration") or 0
+    variants = {"remix", "cover", "live", "slowed", "sped", "karaoke", "instrumental"}
+    return (not row.get("is_live") and bool(words(artist)) and bool(words(title)) and
+            set(words(artist)) <= set(credits) and
+            (" " + " ".join(words(title)) + " ") in (" " + " ".join(candidate) + " ") and
+            not (variants.intersection(candidate) - set(words(title))) and
+            (not duration or not length or abs(length - duration) <= 8))
+
+
+def _vk_playback(url, title, artist, folder, retry, cancel):
+    info = {}
+    if not retry:
+        try:
+            info = network_call(get_stream_url, url, timeout=18, cancel=cancel) or {}
+            direct = info.get("stream_url")
+            if direct and not cancel():
+                return dict(info, stream_url=_buffer_vk(direct, folder, cancel))
+        except Exception as exc:
+            logging.warning("VK playback failed %s HTTP %s", type(exc).__name__,
+                            getattr(getattr(exc, "response", None), "status_code", "-"))
+    artist = artist or info.get("artist")
+    title = info.get("title") or title
+    if not artist and " - " in title:
+        artist, title = title.split(" - ", 1)
+    if artist and title.casefold().startswith(artist.casefold() + " - "):
+        title = title[len(artist) + 3:]
+    if artist and artist != "Unknown Artist":
+        sources = ("youtube", "soundcloud") if retry < 2 else ("soundcloud", "youtube")
+        for source in sources:
+            if cancel():
+                break
+            try:
+                rows = network_call(search_tracks, f"{artist} - {title}", source=source,
+                                    limit=6, timeout=9, cancel=cancel)
+                match = next((r for r in rows if _same_recording(r, artist, title, info.get("duration"))), None)
+                if match and not cancel():
+                    alt = network_call(get_stream_url, match["url"], timeout=12, cancel=cancel)
+                    if alt.get("stream_url"):
+                        logging.info("VK playback fallback via %s", source)
+                        return dict(info, stream_url=alt["stream_url"], title=title, artist=artist,
+                                    duration=info.get("duration") or alt.get("duration"), error="")
+            except Exception as exc:
+                logging.warning("VK fallback %s failed: %s", source, type(exc).__name__)
+    return {"error": info.get("error") or tr("Не удалось извлечь аудиопоток")}
+
+
 class StreamWorker(QObject):
+    folder = None
+    artist = ""
+    retry = 0
+    tags_ready = pyqtSignal(int, dict)
     duration_ready = pyqtSignal(int, int)
     stream_ready = pyqtSignal(int, str, str, int, str)  # request id, url, title, duration_sec, thumb_url
     stream_error = pyqtSignal(int, str)
@@ -460,12 +565,20 @@ class StreamWorker(QObject):
             if thread.isInterruptionRequested():
                 return
             # Локальный файл: играем сразу с диска, не трогая network_engine.
-            path = "" if online_only else find_local_track(title, url, provider_id=provider_id)
+            path = "" if online_only or self.retry else find_local_track(title, url, provider_id=provider_id)
             if thread.isInterruptionRequested():
                 return
             if path:
                 # VLC сам сообщит длительность. Не задерживаем старт чтением тегов.
                 self.stream_ready.emit(request_id, os.path.abspath(path), title, 0, "")
+                try:
+                    from mutagen import File
+                    tags = File(path, easy=True)
+                    if tags:
+                        self.tags_ready.emit(request_id, dict(album=tags.get("album", [""])[0],
+                                                              artist=tags.get("artist", [""])[0]))
+                except Exception:
+                    pass
                 # Резервная длительность для файлов, где VLC не определит длину.
                 duration = local_file_duration_sec(path)
                 if duration and not thread.isInterruptionRequested():
@@ -474,8 +587,12 @@ class StreamWorker(QObject):
             if is_local_path(url):
                 self.stream_error.emit(request_id, tr("Файл не найден"))
                 return
-            stream_info = network_call(get_stream_url, url, timeout=18,
-                                       cancel=thread.isInterruptionRequested)
+            if self.folder and detect_url_source(url) == "vk":
+                stream_info = _vk_playback(url, title, self.artist, self.folder, self.retry,
+                                           thread.isInterruptionRequested)
+            else:
+                stream_info = network_call(get_stream_url, url, timeout=18,
+                                           cancel=thread.isInterruptionRequested)
             if thread.isInterruptionRequested():
                 return
 
@@ -485,6 +602,7 @@ class StreamWorker(QObject):
             thumb_url = ""
             err_msg = ""
             if isinstance(stream_info, dict):
+                self.tags_ready.emit(request_id, stream_info)
                 if "stream_url" in stream_info or "audio_url" in stream_info:
                     for key in ("stream_url", "audio_url"):
                         val = stream_info.get(key)
@@ -524,6 +642,59 @@ class StreamWorker(QObject):
         except Exception as e:
             if not thread.isInterruptionRequested():
                 self.stream_error.emit(request_id, str(e))
+
+
+class PreloadThread(QThread):
+    """Resolve first, then buffer one bounded progressive stream for VLC."""
+    ready = pyqtSignal(int, str, str, int, str)
+    failed = pyqtSignal(int, str)
+
+    def __init__(self, track, generation, folder):
+        super().__init__()
+        self.track, self.generation, self.folder = track, generation, folder
+
+    def run(self):
+        worker = StreamWorker()
+        worker.folder = self.folder
+        worker.artist = self.track.get("uploader", "")
+        worker.tags_ready.connect(lambda _, info: self.track.update(details(info)), type=Qt.ConnectionType.DirectConnection)
+        worker.stream_error.connect(self.failed, type=Qt.ConnectionType.DirectConnection)
+        worker.stream_ready.connect(self._buffer, type=Qt.ConnectionType.DirectConnection)
+        worker.run(self.track["url"], self.track["title"], self.generation, self.track.get("id", ""))
+
+    def _buffer(self, generation, url, title, duration, thumb):
+        duration = duration or self.track.get("duration_sec", 0)
+        self.ready.emit(generation, url, title, duration, thumb)
+        if (is_local_path(url) or ".m3u8" in url or self.isInterruptionRequested()
+                or not WAVE_MIN_DURATION <= duration <= WAVE_MAX_DURATION):
+            return
+        path = None
+        try:
+            with requests.get(url, stream=True, proxies=requests_proxies(), timeout=(4, 5),
+                              headers={"User-Agent": USER_AGENT}) as response:
+                size = int(response.headers.get("Content-Length", 0))
+                if response.status_code != 200 or not 0 < size <= 32*1024*1024:
+                    return
+                with NamedTemporaryFile(dir=self.folder, delete=False) as out:
+                    path = Path(out.name)
+                    for block in response.iter_content(65536):
+                        if self.isInterruptionRequested() or out.tell() + len(block) > size:
+                            return
+                        out.write(block)
+                if path.stat().st_size == size and not self.isInterruptionRequested():
+                    with path.open("rb") as stream:
+                        if stream.read(8).startswith((b"#EXTM3U", b"<")):
+                            return
+                    self.ready.emit(generation, str(path), title, duration, thumb)
+                    path = None
+        except (OSError, ValueError, requests.RequestException):
+            pass
+        finally:
+            if path:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 class StreamThread(QThread):
@@ -775,10 +946,10 @@ class MixWorker(QObject):
     mix_ready = pyqtSignal(int, str, list)
     mix_failed = pyqtSignal(int, str, str)
 
-    def run(self, name, queries, request_id=0, source="multi"):
+    def run(self, name, queries, request_id=0, source="multi", blocked=None):
         thread = QThread.currentThread()
-        sources = ALL_SOURCES if source == "multi" else (
-            (source,) if source in ALL_SOURCES else ("youtube",))
+        sources = source if isinstance(source, (tuple, list)) else (
+            ALL_SOURCES if source == "multi" else (source,))
         try:
             results = []
             seen = set()
@@ -800,6 +971,8 @@ class MixWorker(QObject):
                         url = search_entry_url(entry, src)
                         if not url or url in seen:
                             continue
+                        if blocked and blocked.matches(dict(entry, url=url, source=src)):
+                            continue
                         title = str(entry.get("title") or "Unknown").strip()
                         try:
                             dur_sec = max(0, int(round(float(entry.get("duration") or 0))))
@@ -809,6 +982,7 @@ class MixWorker(QObject):
                             continue
                         seen.add(url)
                         results.append({
+                            **details(entry),
                             "title": title,
                             "url": url,
                             "uploader": (entry.get("uploader") or entry.get("channel")
@@ -830,29 +1004,33 @@ class MixWorker(QObject):
 
 
 class MixThread(QThread):
-    def __init__(self, name, queries, request_id=0, source="youtube"):
+    def __init__(self, name, queries, request_id=0, source="youtube", blocked=None):
         super().__init__()
         self.name = name
         self.queries = queries
         self.request_id = request_id
         self.source = source
         self.worker = MixWorker()
+        self.blocked = blocked
 
     def run(self):
-        self.worker.run(self.name, self.queries, self.request_id, self.source)
+        self.worker.run(self.name, self.queries, self.request_id, self.source, self.blocked)
 
 
 # --- ПОТОК «МОЕЙ ВОЛНЫ» (YouTube + SoundCloud + VK, фильтр длительности, ранжирование) ---
 class WaveWorker(QObject):
+    first_ready = pyqtSignal(int, list)
     wave_ready = pyqtSignal(int, list)
     wave_error = pyqtSignal(int, str)
 
     def run(self, queries, source="multi", mood="any", seed_urls=None,
-            recent_urls=None, preferred_artists=None, request_id=0):
+            recent_urls=None, preferred_artists=None, request_id=0, excluded_songs=None,
+            fast_start=False, blocked=None):
         thread = QThread.currentThread()
-        sources = ALL_SOURCES if source == "multi" else (
-            (source,) if source in ALL_SOURCES else ("youtube",))
-        seen = set(recent_urls or ())
+        sources = source if isinstance(source, (tuple, list)) else (
+            ALL_SOURCES if source == "multi" else (source,))
+        seen = {identity(url) for url in (recent_urls or ()) if url}
+        songs = set(excluded_songs or ())
         preferred = set(preferred_artists or ())
         candidates = []
 
@@ -863,7 +1041,10 @@ class WaveWorker(QObject):
                 if not isinstance(entry, dict):
                     continue
                 url = search_entry_url(entry, src)
-                if not url or url in seen:
+                url_key = identity(url)
+                if not url_key or url_key in seen or entry.get("is_live") or not entry.get("title"):
+                    continue
+                if blocked and blocked.matches(dict(entry, url=url, source=src)):
                     continue
                 artist = (entry.get("uploader") or entry.get("channel")
                           or entry.get("artist") or "").strip()
@@ -875,8 +1056,14 @@ class WaveWorker(QObject):
 
                 if not is_valid_wave_track({"url": url, "title": title, "duration": dur_sec}):
                     continue
-                seen.add(url)
+                key = song_key({"title": title, "uploader": artist})
+                if key in songs or detect_url_source(url, entry.get("source") or src) != src:
+                    continue
+                songs.add(key)
+                seen.add(url_key)
                 candidates.append({
+                    **details(entry),
+                    "id": str(entry.get("id") or ""),
                     "title": title,
                     "url": url,
                     "uploader": artist,
@@ -887,37 +1074,47 @@ class WaveWorker(QObject):
                 })
 
         try:
-            if "youtube" in sources and seed_urls:
-                picked_seeds = [u for u in seed_urls if detect_url_source(u) == "youtube"]
-                random.shuffle(picked_seeds)
-                for seed_url in picked_seeds[:2]:
-                    if thread.isInterruptionRequested():
-                        return
-                    try:
-                        entries = network_call(
-                            get_mix_tracks, seed_url, "youtube", limit=15) or []
-                        collect(entries, "youtube")
-                    except Exception:
-                        continue
+            def fetch(src, query, func=search_tracks):
+                if thread.isInterruptionRequested():
+                    return []
+                try:
+                    return network_call(func, query, src, limit=15,
+                                        timeout=9, cancel=thread.isInterruptionRequested)
+                except Exception:
+                    return None
 
-            for query in (queries or [])[:4]:
-                if len(candidates) >= 36:
-                    break
-                for src in sources:
-                    if thread.isInterruptionRequested():
-                        return
-                    if len(candidates) >= 45:
+            started = False
+            unavailable = set()
+            with ThreadPoolExecutor(max_workers=len(sources) + int(bool(seed_urls))) as pool:
+                for offset in range(min(4, len(queries))):
+                    jobs = {pool.submit(fetch, src, queries[(offset + i) % len(queries)]): src
+                            for i, src in enumerate(sources) if src not in unavailable}
+                    if not jobs:
                         break
-                    try:
-                        entries = network_call(
-                            search_tracks, query, src, limit=15) or []
-                        collect(entries, src)
-                    except Exception:
-                        continue
-
-            if thread.isInterruptionRequested():
-                return
-            if not candidates:
+                    related = None
+                    if not offset and seed_urls and "youtube" in sources:
+                        related = pool.submit(fetch, "youtube", random.choice(seed_urls), get_mix_tracks)
+                        jobs[related] = "youtube"
+                    for job in as_completed(jobs):
+                        if thread.isInterruptionRequested():
+                            return
+                        if job.result() is None and job is not related:
+                            unavailable.add(jobs[job])
+                            continue
+                        collect(job.result(), jobs[job])
+                        if fast_start and not started and candidates and (len(jobs) > 1 or len(candidates) < 4):
+                            # Start playback without waiting for a slow provider. The
+                            # remaining results still go through scoring and interleaving.
+                            head = next((i for i, t in enumerate(candidates)
+                                         if clean_artist(t["uploader"]) in preferred), 0)
+                            initial = [candidates.pop(head)]
+                            if candidates:
+                                initial.append(candidates.pop(0))
+                            self.first_ready.emit(request_id, initial)
+                            started = True
+                    if len(candidates) >= 4 or (started and len(candidates) >= 2):
+                        break
+            if not candidates and not started:
                 self.wave_error.emit(request_id, tr("Не удалось подобрать подходящие треки"))
                 return
 
@@ -933,7 +1130,7 @@ class WaveWorker(QObject):
                 artist_key = clean_artist(item["uploader"])
                 if artist_key and artist_key in preferred:
                     score += 2.5
-                if 40 <= item["duration_sec"] <= 420:
+                if WAVE_MIN_DURATION <= item["duration_sec"] <= 420:
                     score += 2.0
                 scored.append((score, artist_key, item))
 
@@ -950,7 +1147,7 @@ class WaveWorker(QObject):
                     artist_counts[artist_key] = cnt + 1
                 diverse.append(item)
 
-            self.wave_ready.emit(request_id, (diverse + overflow)[:15])
+            self.wave_ready.emit(request_id, interleave_by_source(diverse + overflow)[:15])
         except Exception as e:
             if not thread.isInterruptionRequested():
                 self.wave_error.emit(request_id, str(e))
@@ -958,12 +1155,16 @@ class WaveWorker(QObject):
 
 class WaveThread(QThread):
     def __init__(self, queries, source="youtube", mood="any", seed_urls=None,
-                 recent_urls=None, preferred_artists=None, request_id=0):
+                 recent_urls=None, preferred_artists=None, request_id=0, excluded_songs=None,
+                 fast_start=False, blocked=None):
         super().__init__()
+        self.blocked = blocked
         self.queries = list(queries or [])
         self.source = source
         self.mood = mood
         self.seed_urls = list(seed_urls or [])
+        self.excluded_songs = set(excluded_songs or ())
+        self.fast_start = fast_start
         self.recent_urls = list(recent_urls or [])
         self.preferred_artists = list(preferred_artists or [])
         self.request_id = request_id
@@ -978,6 +1179,8 @@ class WaveThread(QThread):
             self.recent_urls,
             self.preferred_artists,
             self.request_id,
+            self.excluded_songs,
+            self.fast_start, self.blocked,
         )
 
 
@@ -1095,13 +1298,13 @@ class CoverSearchThread(QThread):
 
 
 __all__ = [
-    "ALL_SOURCES", "interleave_by_source",
+    "ALL_SOURCES", "interleave_by_source", "WAVE_GENRES",
     "MOODS", "WAVE_MIN_DURATION", "WAVE_MAX_DURATION", "MOOD_ORDER", "MIX_SPECS",
     "MOOD_KEYWORDS", "MOOD_STRONG", "STOPWORDS",
     "is_valid_wave_track", "wave_seeds", "detect_mood", "clean_artist",
     "analyze_history", "build_wave_queries", "build_mix_queries",
     "SearchWorker", "SearchThread", "MultiSearchWorker", "MultiSearchThread",
-    "StreamWorker", "StreamThread",
+    "StreamWorker", "StreamThread", "PreloadThread",
     "LikesDownloadThread", "ThumbnailThread", "UrlInfoWorker", "UrlInfoThread",
     "MixWorker", "MixThread", "WaveWorker", "WaveThread",
     "extract_embedded_cover", "CoverSearchWorker", "CoverSearchThread",
