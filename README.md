@@ -2,10 +2,27 @@
   <img src="icons/rei_chibi.png" width="104" alt="Иконка Keyoko Music">
   <h1>Keyoko Music 2.0</h1>
   <p>Плеер для Windows с поиском на YouTube, SoundCloud и VK</p>
-  <p><b>Python 3.12 · PyQt6 · VLC · MIT</b></p>
+  <p><a href="https://github.com/keyoko666/KeyokoMusic/releases"><b>Скачать Keyoko Music 2.0 для Windows x64</b></a></p>
+  <p>Для звука нужен <a href="https://www.videolan.org/vlc/download-windows.html">VLC Media Player 64-bit</a></p>
 </div>
 
-Найдите песню, поставьте ★ и слушайте её в дороге. Keyoko Music соберёт избранное в «Библиотеке» и попробует сохранить копию для прослушивания без сети.
+## Интерфейс
+
+| [![Главный экран с обложкой и плейлистом](screenshots/01_main.png)](screenshots/01_main.png) | [![Активная строка песни и бегунки в виде черепов](screenshots/02_lyrics.png)](screenshots/02_lyrics.png) |
+| :---: | :---: |
+| **Плеер** · обложка, очередь и «Моя волна» | **Живой текст** · подсветка строки в такт музыке |
+| [![Прозрачная библиотека со списком избранного](screenshots/03_library.png)](screenshots/03_library.png) | [![Выбор из восьми тем, шрифтов и элементов управления](screenshots/04_settings.png)](screenshots/04_settings.png) |
+| **Библиотека** · треки со звёздочкой | **Настройки** · восемь тем и свои шрифты |
+
+Нажмите на снимок, чтобы открыть его в полном размере.
+
+## Быстрый запуск на Windows x64
+
+1. Установите [64-битный VLC Media Player](https://www.videolan.org/vlc/download-windows.html). Он нужен для воспроизведения звука.
+2. Скачайте [KeyokoMusic_v2.0.exe из Releases](https://github.com/keyoko666/KeyokoMusic/releases/download/v2.0.0/KeyokoMusic_v2.0.exe) и сохраните в отдельную папку, где можно создавать файлы.
+3. Запустите `KeyokoMusic_v2.0.exe`. Устанавливать Python для готовой сборки не нужно.
+
+Найдите песню и поставьте ★. Плеер добавит её в «Библиотеку» и автоматически начнёт скачивание для прослушивания без сети.
 
 ## Музыка
 
@@ -17,7 +34,7 @@
 
 ## Оформление
 
-Выберите тему и оставьте шрифт в режиме «Авто», чтобы он менялся вместе с ней. Можно вручную выбрать другой шрифт, поставить фото или видео на фон, настроить прозрачность панелей и переключить бегунки громкости и перемотки между обычными и тематическими.
+Выберите тему и оставьте шрифт в режиме «Авто», чтобы он менялся вместе с ней. Можно вручную выбрать другой шрифт, выбрать собственные обои из фото или видео, настроить прозрачность панелей и переключить бегунки громкости и перемотки между обычными и тематическими.
 
 | Тема | Шрифт | Тема | Шрифт |
 | --- | --- | --- | --- |
@@ -26,7 +43,7 @@
 | Rei Ayanami Vibe | Nunito Sans | Sunset | Rubik |
 | AMOLED | Inter | Sakura | Comfortaa |
 
-## Установка на Windows x64
+## Запуск из исходников на Windows x64
 
 1. Установите [Python 3.12 x64](https://www.python.org/downloads/windows/) и добавьте Python в PATH.
 2. Установите [VLC Media Player x64](https://www.videolan.org/vlc/download-windows.html). Пакет `python-vlc` использует библиотеку libVLC из установленного плеера. Разрядность Python и VLC должна совпадать.
@@ -56,7 +73,14 @@
 
 ## Разработка
 
-Для запуска тестов в созданном окружении выполните `.\.venv\Scripts\python.exe -m unittest -v test_keyoko`. Зависимости сборки PyInstaller вынесены в `requirements-build.txt`, параметры сборки — в `KeyokoMusic.spec`.
+Для запуска тестов в созданном окружении выполните `.\.venv\Scripts\python.exe -m unittest -v test_keyoko`. Для сборки однофайловой версии из корня проекта выполните следующие команды.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+.\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm KeyokoMusic.spec
+```
+
+Готовый файл появится в `dist\KeyokoMusic_v2.0.exe`.
 
 ## Open Source
 

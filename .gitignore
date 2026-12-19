@@ -107,3 +107,7 @@ desktop.ini
 !icons/*.png
 !icons/*.svg
 !/*.ico
+
+# Release gallery and local builds
+!/screenshots/*.png
+/release/
