@@ -1,0 +1,7 @@
+PyQt6==6.12.1
+python-vlc==3.0.21203
+pynput==1.8.2
+mutagen==1.48.1
+requests[socks]==2.34.2
+yt-dlp[default]==2026.12.12
+syncedlyrics==1.0.1
