@@ -18,6 +18,7 @@ Keyoko Music 2.0 — плеер для YouTube, SoundCloud и VK.
 фоновые worker-потоки снабжены идентификаторами запросов и контролем времени жизни.
 """
 
+from locales import tr, join_messages, set_language
 import hashlib
 import json
 import os
@@ -38,6 +39,8 @@ if __name__ == "__main__" and "--keyoko-job" in sys.argv:
     main()
     sys.exit(0)
 
+from translation_ui import bind, events, activate_language
+from styles import theme_label
 import common  # Prepare the DLL path before importing vlc.
 import vlc
 import logging
@@ -237,11 +240,26 @@ class ConfigManager:
         if not isinstance(self.data.get("maximized"), bool):
             self.data["maximized"] = False
 
-    def save(self):
+    def save_language(self, code, preview=None):
+        if code not in ("ru", "en"):
+            return False
+        # The settings dialog previews appearance changes before Save.
+        # Commit only the language, leaving those previews cancellable.
+        data = dict(self.data)
+        if preview:
+            data.update(preview)
+        data["language"] = code
+        if not self.save(data):
+            return False
+        self.data["language"] = code
+        activate_language(code)
+        return True
+
+    def save(self, data=None):
         try:
             if self.read_only:
-                raise RuntimeError("Не удалось прочитать библиотеку. Исходные файлы сохранены.")
-            save_config(CONFIG_FILE, self.data)
+                raise RuntimeError(tr("Не удалось прочитать библиотеку. Исходные файлы сохранены."))
+            save_config(CONFIG_FILE, self.data if data is None else data)
 
             self.last_error = ""
             return True
@@ -258,6 +276,7 @@ def initialize_config():
     global config
     config = ConfigManager()
     set_config(config)
+    set_language(config.data.get("language"))
 
 class MusicPlayer(QMainWindow):
     hotkey_pressed = pyqtSignal(str)
@@ -358,6 +377,7 @@ class MusicPlayer(QMainWindow):
         self._mix_threads = {}
 
         self.init_ui()
+        events.changed.connect(self._language_changed)
         self._setup_thumb_lazy_loading()
         self.restore_geometry()
         self.apply_settings()
@@ -386,7 +406,7 @@ class MusicPlayer(QMainWindow):
         self._config_save_timer.timeout.connect(config.save)
         self._keep_thread(self.player)
         if config.read_only:
-            self.show_toast("Ошибка чтения библиотеки. Сохранение отключено", 8000)
+            self.show_toast(tr("Ошибка чтения библиотеки. Сохранение отключено"), 8000)
         else:
             self.sync_starred()
 
@@ -475,7 +495,7 @@ class MusicPlayer(QMainWindow):
         # --- уголок изменения размера ---
         self._grip = QSizeGrip(self.overlay)
         self._grip.setFixedSize(18, 18)
-        self._grip.setToolTip("Потяните, чтобы изменить размер")
+        bind(self._grip, tr("Потяните, чтобы изменить размер"), 'setToolTip')
 
     def _build_left_card(self):
         card = QFrame()
@@ -487,27 +507,24 @@ class MusicPlayer(QMainWindow):
         layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(8)
 
-        self.btn_library = QPushButton("Библиотека  →")
+        self.btn_library = bind(QPushButton(), tr("Библиотека  →"))
         self.btn_library.setObjectName("LibraryBtn")
         self.btn_library.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_library.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_library.setToolTip(
-            "Открыть полноэкранную Библиотеку: плейлисты и треки со звёздочкой")
+        bind(self.btn_library, tr("Открыть полноэкранную Библиотеку: плейлисты и треки со звёздочкой"), 'setToolTip')
         self.btn_library.clicked.connect(self.open_library)
         layout.addWidget(self.btn_library)
 
         # «Моя волна» + выбор настроения — компактная полоска в левой панели
         wave_row = QHBoxLayout()
         wave_row.setSpacing(6)
-        self.btn_wave = WaveButton("Моя волна")
+        self.btn_wave = bind(WaveButton(), tr("Моя волна"))
         self.btn_wave.setObjectName("WaveBtn")
         self.btn_wave.setCheckable(True)
         self.btn_wave.setFixedHeight(36)
         self.btn_wave.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_wave.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_wave.setToolTip(
-            "Бесконечный поток похожих треков: анализ истории, сохранённых "
-            "треков и выбранного настроения")
+        bind(self.btn_wave, tr("Бесконечный поток похожих треков: анализ истории, сохранённых треков и выбранного настроения"), 'setToolTip')
         self.btn_wave.clicked.connect(self.toggle_wave)
         wave_row.addWidget(self.btn_wave, 0)
 
@@ -516,11 +533,11 @@ class MusicPlayer(QMainWindow):
         self.wave_mood_combo.setFixedHeight(36)
         self.wave_mood_combo.setMinimumWidth(96)
         for key in MOOD_ORDER:
-            self.wave_mood_combo.addItem(MOODS[key]["label"], key)
+            self.wave_mood_combo.addItem(tr(MOODS[key]["label"]), key)
         mood_key = config.data.get("wave_mood", "any")
         if mood_key in MOOD_ORDER:
             self.wave_mood_combo.setCurrentIndex(MOOD_ORDER.index(mood_key))
-        self.wave_mood_combo.setToolTip("Настроение для «Моей волны»")
+        bind(self.wave_mood_combo, tr("Настроение для «Моей волны»"), 'setToolTip')
         self.wave_mood_combo.currentIndexChanged.connect(self.on_wave_mood_changed)
         wave_row.addWidget(self.wave_mood_combo)
         wave_row.setStretch(1, 1)
@@ -531,17 +548,17 @@ class MusicPlayer(QMainWindow):
         pl_row.setSpacing(8)
         self.pl_combo = MenuCombo()
         self.pl_combo.setMinimumHeight(34)
-        self.pl_combo.setToolTip("Текущий плейлист")
+        bind(self.pl_combo, tr("Текущий плейлист"), 'setToolTip')
         self.pl_combo.currentTextChanged.connect(self.on_playlist_change)
         pl_row.addWidget(self.pl_combo, 1)
 
         self.btn_new_playlist = IconButton("plus", 34, object_name="IconBtn")
-        self.btn_new_playlist.setToolTip("Создать плейлист")
+        bind(self.btn_new_playlist, tr("Создать плейлист"), 'setToolTip')
         self.btn_new_playlist.clicked.connect(self.create_playlist)
         pl_row.addWidget(self.btn_new_playlist)
 
         self.btn_del_playlist = IconButton("trash", 34, object_name="IconBtn")
-        self.btn_del_playlist.setToolTip("Удалить плейлист (кроме Default)")
+        bind(self.btn_del_playlist, tr("Удалить плейлист (кроме Default)"), 'setToolTip')
         self.btn_del_playlist.clicked.connect(self.delete_playlist)
         pl_row.addWidget(self.btn_del_playlist)
 
@@ -549,7 +566,7 @@ class MusicPlayer(QMainWindow):
         search_row = QHBoxLayout()
         search_row.setSpacing(8)
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Трек или исполнитель")
+        bind(self.search_input, tr("Трек или исполнитель"), 'setPlaceholderText')
         self.search_input.returnPressed.connect(self.perform_search)
         self.search_input.textChanged.connect(self._on_search_text_changed)
         search_row.addWidget(self.search_input, 1)
@@ -557,7 +574,7 @@ class MusicPlayer(QMainWindow):
         self.search_indicator = SearchIndicator(card)
         search_row.addWidget(self.search_indicator)
 
-        self.btn_search = QPushButton("Найти")
+        self.btn_search = bind(QPushButton(), tr("Найти"))
         self.btn_search.setObjectName("Accent")
         self.btn_search.setFixedWidth(104)
         self.btn_search.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -566,9 +583,9 @@ class MusicPlayer(QMainWindow):
         layout.addLayout(search_row)
 
         # кнопка «Миксы дня» (мульти-режим: YouTube + SoundCloud + VK)
-        self.btn_mixes = QPushButton("Миксы дня")
+        self.btn_mixes = bind(QPushButton(), tr("Миксы дня"))
         self.btn_mixes.setObjectName("Source")
-        self.btn_mixes.setToolTip("Авто-миксы по духу: подборки по истории прослушиваний (YouTube + SoundCloud + VK)")
+        bind(self.btn_mixes, tr("Авто-миксы по духу: подборки по истории прослушиваний (YouTube + SoundCloud + VK)"), 'setToolTip')
         self.btn_mixes.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_mixes.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_mixes.clicked.connect(self.open_mixes_menu)
@@ -579,10 +596,10 @@ class MusicPlayer(QMainWindow):
         link_row = QHBoxLayout()
         link_row.setSpacing(8)
         self.link_input = QLineEdit()
-        self.link_input.setPlaceholderText("Ссылка на трек")
+        bind(self.link_input, tr("Ссылка на трек"), 'setPlaceholderText')
         self.link_input.returnPressed.connect(self.add_track_by_link)
         link_row.addWidget(self.link_input, 1)
-        self.btn_add_link = QPushButton("Добавить")
+        self.btn_add_link = bind(QPushButton(), tr("Добавить"))
         self.btn_add_link.setFixedWidth(104)
         self.btn_add_link.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_add_link.clicked.connect(self.add_track_by_link)
@@ -601,12 +618,12 @@ class MusicPlayer(QMainWindow):
         track_head = QHBoxLayout()
         track_head.setSpacing(6)
         self.btn_shuffle = IconButton("shuffle", 30, object_name="Transport")
-        self.btn_shuffle.setToolTip("Перемешать")
+        bind(self.btn_shuffle, tr("Перемешать"), 'setToolTip')
         self.btn_shuffle.clicked.connect(self.toggle_shuffle)
         self.btn_repeat = IconButton("repeat", 30, object_name="Transport")
-        self.btn_repeat.setToolTip("Повтор: выкл")
+        bind(self.btn_repeat, tr("Повтор: выкл"), 'setToolTip')
         self.btn_repeat.clicked.connect(self.cycle_repeat)
-        tracks_caption = QLabel("Треки плейлиста")
+        tracks_caption = bind(QLabel(), tr("Треки плейлиста"))
         tracks_caption.setObjectName("H2")
         track_head.addWidget(tracks_caption)
         self.lbl_playlist_count = QLabel("0")
@@ -652,7 +669,7 @@ class MusicPlayer(QMainWindow):
         layout.addLayout(content_row, 1)
 
         self.btn_lyrics = IconButton("mic", 36, object_name="IconBtn")
-        self.btn_lyrics.setToolTip("Текст песни (караоке)")
+        bind(self.btn_lyrics, tr("Текст песни (караоке)"), 'setToolTip')
         self.btn_lyrics.clicked.connect(self.toggle_lyrics)
 
 
@@ -685,7 +702,7 @@ class MusicPlayer(QMainWindow):
         extras.setSpacing(4)
         extras.addStretch()
         extras.addWidget(self.btn_lyrics)
-        self.lyrics_link = QPushButton("Текст")
+        self.lyrics_link = bind(QPushButton(), tr("Текст"))
         self.lyrics_link.setObjectName("Source")
         self.lyrics_link.setCheckable(True)
         self.lyrics_link.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -693,7 +710,7 @@ class MusicPlayer(QMainWindow):
         extras.addWidget(self.lyrics_link)
         info_row.setColumnMinimumWidth(0, lyrics_actions.width())
         info_row.addWidget(lyrics_actions, 0, 2, 2, 1)
-        self.lbl_title = ElidedLabel("Ничего не играет")
+        self.lbl_title = bind(ElidedLabel(), tr("Ничего не играет"), 'set_full_text')
         self.lbl_title.setObjectName("NowTitle")
         self.lbl_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         font_title = QFont(self.lbl_title.font())
@@ -705,7 +722,7 @@ class MusicPlayer(QMainWindow):
         self.lbl_title.setSizePolicy(QSizePolicy.Policy.Expanding,
                                      QSizePolicy.Policy.Fixed)
 
-        self.lbl_meta = ElidedLabel("Найдите песню или выберите трек в плейлисте")
+        self.lbl_meta = bind(ElidedLabel(), tr("Найдите песню или выберите трек в плейлисте"), 'set_full_text')
         self.lbl_meta.setObjectName("NowMeta")
         self.lbl_meta.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_meta.setFixedHeight(20)
@@ -744,7 +761,7 @@ class MusicPlayer(QMainWindow):
         info_row.addWidget(self.lbl_now_playing, 0, 1)
         # Клик по названию трека открывает главный экран плеера (index 0),
         # где разворачивается большая обложка текущего трека.
-        self.lbl_now_playing.setToolTip("Клик — открыть главный экран плеера")
+        bind(self.lbl_now_playing, tr("Клик — открыть главный экран плеера"), 'setToolTip')
         self.lbl_now_playing.clicked.connect(
             lambda: self.root_stack.setCurrentIndex(0))
 
@@ -757,7 +774,7 @@ class MusicPlayer(QMainWindow):
 
         self.seek_slider = SeekSlider()
         self.seek_slider.setObjectName("Seek")
-        self.seek_slider.setToolTip("Перемотка трека")
+        bind(self.seek_slider, tr("Перемотка трека"), 'setToolTip')
         self.seek_slider.seek_from_user.connect(self.on_seek_from_user)
 
         self.lbl_time_total = QLabel("--:--")
@@ -773,15 +790,15 @@ class MusicPlayer(QMainWindow):
         controls.setSpacing(10)
 
         self.btn_prev = IconButton("prev", 44, object_name="Transport")
-        self.btn_prev.setToolTip("Предыдущий трек")
+        bind(self.btn_prev, tr("Предыдущий трек"), 'setToolTip')
         self.btn_prev.clicked.connect(self.prev_track)
 
         self.btn_play = IconButton("play", 58, object_name="PlayBtn")
-        self.btn_play.setToolTip("Воспроизведение / пауза")
+        bind(self.btn_play, tr("Воспроизведение / пауза"), 'setToolTip')
         self.btn_play.clicked.connect(self.toggle_play)
 
         self.btn_next = IconButton("next", 44, object_name="Transport")
-        self.btn_next.setToolTip("Следующий трек")
+        bind(self.btn_next, tr("Следующий трек"), 'setToolTip')
         self.btn_next.clicked.connect(self.next_track)
 
         volume_box = QHBoxLayout()
@@ -793,7 +810,7 @@ class MusicPlayer(QMainWindow):
         self.vol_slider.setValue(int(config.data.get("volume", 70)))
         self.vol_slider.setFixedWidth(96)
         self.vol_slider.setMinimumHeight(20)
-        self.vol_slider.setToolTip("Громкость")
+        bind(self.vol_slider, tr("Громкость"), 'setToolTip')
         self.vol_slider.valueChanged.connect(self.set_volume)
         volume_box.addWidget(volume_icon)
         volume_box.addWidget(self.vol_slider)
@@ -818,6 +835,17 @@ class MusicPlayer(QMainWindow):
     # ------------------------------------------------------------------
     # Внешний вид / настройки
     # ------------------------------------------------------------------
+    def _language_changed(self):
+        combo = self.wave_mood_combo
+        blocked = combo.blockSignals(True)
+        try:
+            for index, key in enumerate(MOOD_ORDER):
+                combo.setItemText(index, tr(MOODS[key]["label"]))
+        finally:
+            combo.blockSignals(blocked)
+        self.track_list.viewport().update()
+        self.update()
+
     def apply_settings(self):
         self._apply_settings(refresh_background=True)
 
@@ -896,7 +924,7 @@ class MusicPlayer(QMainWindow):
         config.data["font_family"] = "auto"
         config.save()
         self.apply_settings()
-        self.show_toast(THEMES[key]["label"])
+        self.show_toast(theme_label(THEMES[key]))
 
     def open_settings(self):
         dialog = SettingsDialog(self)
@@ -1171,16 +1199,16 @@ class MusicPlayer(QMainWindow):
         self._tray = QSystemTrayIcon(QIcon(resource_path("icon.ico")), self)
         self._tray.setToolTip(APP_NAME)
         menu = QMenu()
-        act_open = menu.addAction("Открыть / Скрыть")
+        act_open = bind(menu.addAction(""), tr("Открыть / Скрыть"))
         act_open.triggered.connect(self.toggle_tray_visibility)
-        act_play = menu.addAction("Пауза / Продолжить")
+        act_play = bind(menu.addAction(""), tr("Пауза / Продолжить"))
         act_play.triggered.connect(self.toggle_play)
-        act_next = menu.addAction("Следующий")
+        act_next = bind(menu.addAction(""), tr("Следующий"))
         act_next.triggered.connect(self.next_track)
-        act_prev = menu.addAction("Предыдущий")
+        act_prev = bind(menu.addAction(""), tr("Предыдущий"))
         act_prev.triggered.connect(self.prev_track)
         menu.addSeparator()
-        act_quit = menu.addAction("Выход")
+        act_quit = bind(menu.addAction(""), tr("Выход"))
         act_quit.triggered.connect(self.quit_app)
         self._tray.setContextMenu(menu)
         self._tray.activated.connect(self._on_tray_activated)
@@ -1283,36 +1311,36 @@ class MusicPlayer(QMainWindow):
     def create_playlist(self):
         name, ok = KeyokoDialog.get_text(
             self,
-            "Новый плейлист",
-            "Введите название:",
-            placeholder="Название плейлиста…",
+            tr("Новый плейлист"),
+            tr("Введите название:"),
+            placeholder=tr("Название плейлиста…"),
         )
         name = (name or "").strip()
         if not ok or not name:
             return
         if name in config.data["playlists"]:
-            self.show_toast("Такой плейлист уже есть")
+            self.show_toast(tr("Такой плейлист уже есть"))
             return
         config.data["playlists"][name] = []
         config.data["current_playlist"] = name
         config.save()
         self.refresh_playlist_combo()
         self.load_playlist_to_ui()
-        self.show_toast(f"Плейлист «{name}» создан")
+        self.show_toast(tr("Плейлист «{}» создан", name))
 
     def delete_playlist(self):
         name = self.pl_combo.currentText()
         if not name:
             return
         if name == "Default":
-            self.show_toast("Плейлист Default удалить нельзя")
+            self.show_toast(tr("Плейлист Default удалить нельзя"))
             return
         if not KeyokoDialog.confirm(
             self,
-            "Удалить плейлист",
-            f"Удалить плейлист «{name}»?",
-            confirm_text="Удалить",
-            cancel_text="Отмена",
+            tr("Удалить плейлист"),
+            tr("Удалить плейлист «{}»?", name),
+            confirm_text=tr("Удалить"),
+            cancel_text=tr("Отмена"),
             destructive=True,
         ):
             return
@@ -1322,7 +1350,7 @@ class MusicPlayer(QMainWindow):
         config.save()
         self.refresh_playlist_combo()
         self.load_playlist_to_ui()
-        self.show_toast(f"Плейлист «{name}» удалён")
+        self.show_toast(tr("Плейлист «{}» удалён", name))
 
     def on_playlist_change(self, name):
         if not name:
@@ -1346,7 +1374,7 @@ class MusicPlayer(QMainWindow):
             url = track.get("url", "")
             data = {
                 "index": index,
-                "title": track.get("title", "Без названия"),
+                "title": track.get("title", tr("Без названия")),
                 "url": url,
                 "uploader": track.get("uploader", ""),
                 "source": detect_url_source(url, track.get("source", "youtube")),
@@ -1361,7 +1389,7 @@ class MusicPlayer(QMainWindow):
             self.track_list.addItem(item)
 
         QTimer.singleShot(0, self._load_visible_thumbs)
-        self.lbl_playlist_count.setText(str(len(tracks)))
+        bind(self.lbl_playlist_count, str(len(tracks)))
         self.restore_playing_row()
         if scroll_bar is not None and saved_scroll > 0:
             scroll_bar.setValue(min(saved_scroll, scroll_bar.maximum()))
@@ -1387,10 +1415,10 @@ class MusicPlayer(QMainWindow):
         playlist_name = config.data.get("current_playlist")
         playlist = config.data["playlists"].setdefault(playlist_name, [])
         if any(track.get("url") == url for track in playlist):
-            self.show_toast("Этот трек уже есть в плейлисте")
+            self.show_toast(tr("Этот трек уже есть в плейлисте"))
             return
         entry = {
-            "title": title or "Без названия",
+            "title": title or tr("Без названия"),
             "url": url,
             "source": detect_url_source(url, (extra or {}).get("source", "youtube")),
         }
@@ -1401,7 +1429,7 @@ class MusicPlayer(QMainWindow):
         playlist.append(entry)
         config.save()
         self.load_playlist_to_ui()
-        self.show_toast(f"Добавлено в «{playlist_name}»")
+        self.show_toast(tr("Добавлено в «{}»", playlist_name))
 
     def is_in_current_playlist(self, url):
         return any(identity(t["url"]) == identity(url) for t in
@@ -1425,10 +1453,10 @@ class MusicPlayer(QMainWindow):
         rows[:] = [t for t in rows if identity(t["url"]) != identity(url)]
         if not config.save():
             rows[:] = previous
-            self.show_toast("Не удалось сохранить изменения")
+            self.show_toast(tr("Не удалось сохранить изменения"))
             return
         self._refresh_library()
-        self.show_toast(f"Убрано только из «{name}»")
+        self.show_toast(tr("Убрано только из «{}»", name))
 
     def _refresh_library(self):
         self.load_playlist_to_ui()
@@ -1453,15 +1481,15 @@ class MusicPlayer(QMainWindow):
                 favs.remove(track)
                 if added:
                     rows.pop()
-                self.show_toast("Не удалось сохранить избранное")
+                self.show_toast(tr("Не удалось сохранить избранное"))
                 return
             self.queue_downloads([track], get_proxy_url())
-            self.show_toast("Добавлено в избранное")
+            self.show_toast(tr("Добавлено в избранное"))
         else:
             favs.remove(track)
             if not config.save():
                 favs.append(track)
-                self.show_toast("Не удалось сохранить избранное")
+                self.show_toast(tr("Не удалось сохранить избранное"))
                 return
             self._download_queue.pop(key, None)
             if self._likes_thread is not None:
@@ -1484,7 +1512,7 @@ class MusicPlayer(QMainWindow):
             if attempt < 6 and not self._shutdown_pending:
                 QTimer.singleShot(350, lambda: self._delete_copy(track, attempt+1))
             else:
-                self.show_toast("Звезда снята, файл занят или недоступен")
+                self.show_toast(tr("Звезда снята, файл занят или недоступен"))
             return
         if removed:
             copies.pop(identity(url), None)
@@ -1493,8 +1521,8 @@ class MusicPlayer(QMainWindow):
                     rows[:] = [t for t in rows if identity(t["url"]) != identity(url)]
             config.save()
             self._refresh_library()
-        self.show_toast("Звезда снята, копия удалена" if removed else
-                        "Звезда снята. Отдельная копия не найдена")
+        self.show_toast(tr("Звезда снята, копия удалена") if removed else
+                        tr("Звезда снята. Отдельная копия не найдена"))
 
     def sync_starred(self):
         if not config.read_only:
@@ -1541,7 +1569,7 @@ class MusicPlayer(QMainWindow):
 
     def _download_status(self, ok, message):
         if not ok and not self._shutdown_pending:
-            self.show_toast(message + " · Повторить можно в настройках", 4000)
+            self.show_toast(message + tr(" · Повторить можно в настройках"), 4000)
 
     def _download_ready(self, url, meta):
         config.data["downloads"][identity(url)] = meta
@@ -1600,9 +1628,9 @@ class MusicPlayer(QMainWindow):
     def pick_playlist_cover(self, name):
         path, _selected = QFileDialog.getOpenFileName(
             self,
-            f"Обложка плейлиста «{name}»",
+            tr("Обложка плейлиста «{}»", name),
             "",
-            "Изображения (*.jpg *.jpeg *.png *.webp)",
+            tr("Изображения (*.jpg *.jpeg *.png *.webp)"),
         )
         if not path:
             return
@@ -1610,7 +1638,7 @@ class MusicPlayer(QMainWindow):
         covers[name] = path
         config.save()
         self.library_view.refresh_overview()
-        self.show_toast(f"Обложка «{name}» обновлена")
+        self.show_toast(tr("Обложка «{}» обновлена", name))
 
     def play_from_tracks_page(self, item):
         data = item.data(Qt.ItemDataRole.UserRole) or {}
@@ -1634,7 +1662,7 @@ class MusicPlayer(QMainWindow):
             if state in (vlc.State.Playing, vlc.State.Paused, vlc.State.Buffering):
                 self.toggle_play()
                 return
-        self.play_url(url, data.get("title") or "Трек",
+        self.play_url(url, data.get("title") or tr("Трек"),
                       source=data.get("source", "youtube"),
                       thumb_url=data.get("thumbnail", ""),
                       uploader=data.get("uploader", ""), provider_id=data.get("id", ""))
@@ -1656,10 +1684,10 @@ class MusicPlayer(QMainWindow):
         menu = QMenu(self)
         for name, rows in config.data["playlists"].items():
             if any(identity(t["url"]) == identity(data["url"]) for t in rows):
-                menu.addAction(f"Убрать из «{name}»", lambda checked=False, n=name:
+                menu.addAction(tr("Убрать из «{}»", name), lambda checked=False, n=name:
                                self._remove_from_playlist(n, data["url"]))
         if menu.isEmpty():
-            self.show_toast("Трека нет в плейлистах")
+            self.show_toast(tr("Трека нет в плейлистах"))
         else:
             from PyQt6.QtGui import QCursor
             menu.exec(QCursor.pos())
@@ -1674,7 +1702,7 @@ class MusicPlayer(QMainWindow):
             self._queue_request = None
             self._search_queue = list(self.library_view._tracks_data)
             self._search_queue_active = bool(self._search_queue)
-            self.play_url(url, data.get("title") or "Трек",
+            self.play_url(url, data.get("title") or tr("Трек"),
                           source=data.get("source", "youtube"),
                           thumb_url=data.get("thumbnail", ""),
                           uploader=data.get("uploader", ""), provider_id=data.get("id", ""))
@@ -1709,7 +1737,7 @@ class MusicPlayer(QMainWindow):
             except Exception:
                 pass
         self.btn_add_link.setEnabled(False)
-        self.btn_add_link.setText("…")
+        bind(self.btn_add_link, "…")
         thread = UrlInfoThread(url)
         thread.worker.info_ready.connect(
             self.on_url_info_ready, Qt.ConnectionType.QueuedConnection)
@@ -1720,7 +1748,7 @@ class MusicPlayer(QMainWindow):
 
     def _reset_link_button(self):
         self.btn_add_link.setEnabled(True)
-        self.btn_add_link.setText("Добавить")
+        bind(self.btn_add_link, tr("Добавить"))
 
     def on_url_info_ready(self, url, title, uploader):
         self._reset_link_button()
@@ -1734,10 +1762,10 @@ class MusicPlayer(QMainWindow):
     def on_url_info_error(self, url, error):
         self._reset_link_button()
         self.link_input.clear()
-        fallback = os.path.basename(url.rstrip('/')) or "Трек"
+        fallback = os.path.basename(url.rstrip('/')) or tr("Трек")
         self.save_track_to_current_playlist(
             fallback, url, {"source": detect_url_source(url)})
-        self.show_toast("Не удалось получить название, добавлено по ссылке")
+        self.show_toast(tr("Не удалось получить название, добавлено по ссылке"))
 
     # ------------------------------------------------------------------
     # Поиск (мульти-режим: YouTube + SoundCloud + VK, до 45 результатов)
@@ -1789,7 +1817,7 @@ class MusicPlayer(QMainWindow):
             except Exception:
                 pass
 
-        self.btn_search.setText("Поиск…")
+        bind(self.btn_search, tr("Поиск…"))
         self.btn_search.setEnabled(True)
         self.search_indicator.set_state("loading")
         # Любой поиск открывает отдельную страницу результатов
@@ -1822,21 +1850,20 @@ class MusicPlayer(QMainWindow):
             items = [yt_video_id(t["url"]) or (t["url"], t.get("thumbnail"))
                      for t in results]
             self.request_thumbnails(items, target="search")
-        self.search_page.count_label.setText(
-            f"{len(self.current_search_results)} треков · площадок {self._search_sources_done}/{len(self._active_search[2])}")
+        bind(self.search_page.count_label, tr("{} треков · площадок {}/{}", len(self.current_search_results), self._search_sources_done, len(self._active_search[2])))
 
     def on_search_finished(self, request_id, results):
         if not self._active_search or request_id != self._active_search[0]:
             return
         self._active_search = None
         self._search_in_progress = False
-        self.btn_search.setText("Найти")
+        bind(self.btn_search, tr("Найти"))
         self.btn_search.setEnabled(True)
         self.search_page.set_searching(False)
-        errors = "Недоступны: " + ", ".join(self._search_errors) if self._search_errors else ""
+        errors = join_messages([tr("Недоступны: "), ", ".join(self._search_errors)], "") if self._search_errors else ""
         if not self.current_search_results:
             self.search_indicator.set_state("empty")
-            self.search_page.show_empty(errors or "Ничего не найдено")
+            self.search_page.show_empty(errors or tr("Ничего не найдено"))
         else:
             self.search_indicator.set_state("idle")
             if errors:
@@ -1855,23 +1882,23 @@ class MusicPlayer(QMainWindow):
         _rid, _query, _sources = active
         self._active_search = None
         self._search_in_progress = False
-        self.btn_search.setText("Найти")
+        bind(self.btn_search, tr("Найти"))
         self.btn_search.setEnabled(True)
         self.current_search_results = []
         self.search_indicator.set_state("empty")
-        self.search_page.show_empty("Ничего не найдено")
+        self.search_page.show_empty(tr("Ничего не найдено"))
         short_err = (str(err_msg or "").splitlines() or [""])[0][:80]
         if short_err:
-            self.show_toast(f"Ошибка поиска ({short_err})")
+            self.show_toast(tr("Ошибка поиска ({})", short_err))
         else:
-            self.show_toast("Ничего не найдено")
+            self.show_toast(tr("Ничего не найдено"))
 
     def _search_page_title(self, query):
         """Заголовок страницы поиска: текст запроса (VK-лента — фикс. текст)."""
         q = (query or "").strip()
         low = q.lower()
         if low.startswith("http"):
-            return "VK Музыка · лента" if "vk" in low else q
+            return tr("VK Музыка · лента") if "vk" in low else q
         return f"«{q}»"
 
     def perform_search_from_page(self, query):
@@ -1909,7 +1936,7 @@ class MusicPlayer(QMainWindow):
         self._queue_request = self._search_generation
         self._search_queue = self.search_page.track_data()
         self._search_queue_active = bool(self._search_queue)
-        self.play_url(url, data.get("title") or "Трек",
+        self.play_url(url, data.get("title") or tr("Трек"),
                       source=data.get("source", "youtube"),
                       thumb_url=data.get("thumbnail", ""),
                       uploader=data.get("uploader", ""), provider_id=data.get("id", ""))
@@ -1941,7 +1968,7 @@ class MusicPlayer(QMainWindow):
         history = config.data.setdefault("history", [])
         history[:] = [entry for entry in history if entry.get("url") != url]
         history.insert(0, {
-            "title": title or "Без названия",
+            "title": title or tr("Без названия"),
             "url": url,
             "uploader": uploader or "",
             "source": source or "youtube",
@@ -2012,10 +2039,10 @@ class MusicPlayer(QMainWindow):
         self._wave_active = True
         self._search_queue_active = False
         self.btn_wave.setChecked(True)
-        self.btn_wave.setText("Стоп")
+        bind(self.btn_wave, tr("Стоп"))
         src_label = _source_label(source)
-        self.lbl_meta.set_full_text(f"Волна · {src_label} · {MOODS[mood]['label']}")
-        self.show_toast(f"Моя волна ({src_label}): {MOODS[mood]['label']}")
+        bind(self.lbl_meta, tr("Волна · {} · {}", src_label, tr(MOODS[mood]['label'])), 'set_full_text')
+        self.show_toast(tr("Моя волна ({}): {}", src_label, tr(MOODS[mood]['label'])))
         self._wave_fetch(play_when_ready=True)
 
     def stop_wave(self, notify=True):
@@ -2035,9 +2062,9 @@ class MusicPlayer(QMainWindow):
             except Exception:
                 pass
         self.btn_wave.setChecked(False)
-        self.btn_wave.setText("Моя волна")
+        bind(self.btn_wave, tr("Моя волна"))
         if notify:
-            self.show_toast("Волна остановлена")
+            self.show_toast(tr("Волна остановлена"))
 
     def on_wave_mood_changed(self, _index):
         mood = self.wave_mood_combo.currentData() or "any"
@@ -2059,7 +2086,7 @@ class MusicPlayer(QMainWindow):
             self._wave_queries = build_wave_queries(
                 mood, self.wave_profile(), salt=int(time.time()), source=source)
             self._wave_query_index = 0
-            self.show_toast(f"Настроение волны: {MOODS[mood]['label']}")
+            self.show_toast(tr("Настроение волны: {}", tr(MOODS[mood]['label'])))
             self._wave_fetch(play_when_ready=not self.player.is_playing())
 
     def _next_wave_queries(self, count=4):
@@ -2146,10 +2173,10 @@ class MusicPlayer(QMainWindow):
                 self._end_handled = False
                 self.btn_play.setEnabled(True)
                 self.btn_play.set_mode("play")
-                self.lbl_meta.set_full_text("Волна остановлена: не удалось подобрать треки")
-                self.show_toast("Волна остановлена: не удалось загрузить новые треки", 3500)
+                bind(self.lbl_meta, tr("Волна остановлена: не удалось подобрать треки"), 'set_full_text')
+                self.show_toast(tr("Волна остановлена: не удалось загрузить новые треки"), 3500)
                 return
-            self.show_toast("Волна: временно нет новых результатов, попробую позже")
+            self.show_toast(tr("Волна: временно нет новых результатов, попробую позже"))
             QTimer.singleShot(12000, lambda: self._wave_fetch(play_when_ready)
                               if (self._wave_active and not self._wave_fetching
                                   and generation == self._wave_generation) else None)
@@ -2167,10 +2194,10 @@ class MusicPlayer(QMainWindow):
         if not self._wave_active:
             return
         if play_now:
-            self.show_toast("Волна: не удалось получить треки, пробую снова…")
+            self.show_toast(tr("Волна: не удалось получить треки, пробую снова…"))
             self._retry_wave_fetch(play_when_ready=True)
         else:
-            self.show_toast("Волна: сеть недоступна, попробую позже")
+            self.show_toast(tr("Волна: сеть недоступна, попробую позже"))
             self._retry_wave_fetch(play_when_ready=False)
 
     def _play_wave_track(self, track):
@@ -2180,10 +2207,10 @@ class MusicPlayer(QMainWindow):
         mood = config.data.get("wave_mood", "any")
         track_source = track.get("source") or detect_url_source(url, "youtube")
         src_label = _source_label(track_source)
-        self.lbl_meta.set_full_text(f"Волна · {src_label} · {MOODS[mood]['label']}")
+        bind(self.lbl_meta, tr("Волна · {} · {}", src_label, tr(MOODS[mood]['label'])), 'set_full_text')
         self.play_url(
             url,
-            track.get("title") or "Трек",
+            track.get("title") or tr("Трек"),
             source=track_source,
             thumb_url=track.get("thumbnail", ""),
             uploader=track.get("uploader", ""),
@@ -2227,7 +2254,7 @@ class MusicPlayer(QMainWindow):
                 return True
         except Exception:
             pass
-        self.show_toast("Это первый трек в текущей волне")
+        self.show_toast(tr("Это первый трек в текущей волне"))
         return True
 
     # --- авто-миксы ---
@@ -2235,16 +2262,16 @@ class MusicPlayer(QMainWindow):
         menu = QMenu(self)
         source = self._wave_source()
         src_label = _source_label(source)
-        menu.setToolTip(f"Авто-миксы по духу ({src_label})")
-        header = menu.addAction(f"Авто-миксы по духу · {src_label}")
+        bind(menu, tr("Авто-миксы по духу ({})", src_label), 'setToolTip')
+        header = menu.addAction(tr("Авто-миксы по духу · {}", src_label))
         header.setEnabled(False)
         menu.addSeparator()
         for name, mood, _icon in MIX_SPECS:
-            action = menu.addAction(name)
+            action = menu.addAction(tr(name))
             action.triggered.connect(
                 lambda _checked=False, n=name, m=mood: self.build_mix(n, m))
         menu.addSeparator()
-        all_action = menu.addAction("Собрать все миксы")
+        all_action = menu.addAction(tr("Собрать все миксы"))
         all_action.triggered.connect(self.build_all_mixes)
         menu.exec(self.btn_mixes.mapToGlobal(
             QPoint(0, self.btn_mixes.height())))
@@ -2253,7 +2280,7 @@ class MusicPlayer(QMainWindow):
         if self._active_search:
             self._active_search = None
             self._search_in_progress = False
-            self.btn_search.setText("Найти")
+            bind(self.btn_search, tr("Найти"))
             self.search_indicator.set_state("idle")
             if self._search_thread is not None:
                 self._search_thread.requestInterruption()
@@ -2275,27 +2302,31 @@ class MusicPlayer(QMainWindow):
         self._mix_threads[name] = thread
         self._keep_thread(thread)
         if notify:
-            self.search_page.show_message(f"Микс «{name}»", "Собираю микс…")
+            self.search_page.show_message(tr("Микс «{}»", tr(name)), tr("Собираю микс…"))
             self.open_search_page()
-            self.show_toast(f"Собираю «{name}»…")
+            self.show_toast(tr("Собираю «{}»…", tr(name)))
 
     def build_all_mixes(self):
         for name, mood, _icon in MIX_SPECS:
             self.build_mix(name, mood, notify=False)
-        self.search_page.show_message("Авто-миксы", "Собираю все миксы по вайбу…")
+        self.search_page.show_message(tr("Авто-миксы"), tr("Собираю все миксы по вайбу…"))
         self.open_search_page()
-        self.show_toast("Собираю все миксы по вайбу…")
+        self.show_toast(tr("Собираю все миксы по вайбу…"))
 
     def on_mix_ready(self, request_id, name, tracks):
         if request_id != self._mix_generations.get(name):
             return
         if not tracks:
-            self.on_mix_failed(request_id, name, "пустая подборка")
+            self.on_mix_failed(request_id, name, tr("пустая подборка"))
             return
-        playlist_name = f"Микс · {name}"
+        # A generated playlist retains its name after a language switch.
+        previous = config.data.get("auto_mixes", {}).get(name)
+        playlist_name = previous.get("playlist") if isinstance(previous, dict) else None
+        if not playlist_name or playlist_name not in config.data["playlists"]:
+            playlist_name = str(tr("Микс · {}", tr(name)))
         config.data["playlists"][playlist_name] = [
             {
-                "title": track.get("title") or "Без названия",
+                "title": track.get("title") or tr("Без названия"),
                 "url": track.get("url"),
                 "uploader": track.get("uploader", ""),
                 "duration": track.get("duration", ""),
@@ -2313,16 +2344,16 @@ class MusicPlayer(QMainWindow):
         config.save()
         self.refresh_playlist_combo()
         self.pl_combo.setCurrentText(playlist_name)
-        self.show_toast(f"«{name}»: {len(tracks)} треков")
+        self.show_toast(tr("«{}»: {} треков", tr(name), len(tracks)))
         # Готовый микс сразу показываем на странице результатов поиска.
-        self.search_page.populate(tracks, title=f"Микс «{name}»",
-                                  subtitle=f"{len(tracks)} треков")
+        self.search_page.populate(tracks, title=tr("Микс «{}»", tr(name)),
+                                  subtitle=tr("{} треков", len(tracks)))
 
     def on_mix_failed(self, request_id, name, error):
         if request_id != self._mix_generations.get(name):
             return
-        self.search_page.show_empty("Не удалось собрать микс. Проверьте подключение")
-        self.show_toast(f"«{name}»: {error}")
+        self.search_page.show_empty(tr("Не удалось собрать микс. Проверьте подключение"))
+        self.show_toast(f"«{tr(name)}»: {error}")
 
     # ------------------------------------------------------------------
     # Обложки
@@ -2739,10 +2770,10 @@ class MusicPlayer(QMainWindow):
         if bar is None:
             return
         if text:
-            bar.set_full_text(text)
+            bind(bar, text, 'set_full_text')
             bar.setVisible(self.root_stack.currentIndex() != 0)
         else:
-            bar.set_full_text("")
+            bind(bar, "", 'set_full_text')
             bar.hide()
 
     def _lyrics_position(self):
@@ -2783,7 +2814,7 @@ class MusicPlayer(QMainWindow):
         title, artist = self._lyrics_current_track()
         if not title:
             self._set_lyrics_active(False)
-            self.show_toast("Сначала включите трек")
+            self.show_toast(tr("Сначала включите трек"))
             return
         self.root_stack.setCurrentIndex(0)  # колонка текста — на главном экране
         panel.search(title, artist, (self._pending or {}).get("url", ""))
@@ -2802,7 +2833,7 @@ class MusicPlayer(QMainWindow):
 
     def open_cover_fullscreen(self):
         if not self.cover_view.has_pixmap():
-            self.show_toast("Обложка ещё не загружена")
+            self.show_toast(tr("Обложка ещё не загружена"))
             return
         title = self._pending.get("title") if self._pending else ""
         self._cover_viewer = CoverViewer(self._cover_pixmap, title or "")
@@ -2827,7 +2858,7 @@ class MusicPlayer(QMainWindow):
         self._stream_retries = retry
         self._resume_at = self._last_position = max(0, resume)
         self._resume_paused = paused
-        self._pending = dict(url=url, title=title or "Трек", source=source, request_id=request_id,
+        self._pending = dict(url=url, title=title or tr("Трек"), source=source, request_id=request_id,
                              thumb_url=thumb_url or "", uploader=uploader or "", from_wave=from_wave,
                              provider_id=provider_id)
         self._stream_direct_url = None
@@ -2845,8 +2876,8 @@ class MusicPlayer(QMainWindow):
 
         self.btn_play.setEnabled(True)
         self.btn_play.set_mode("loading")
-        self.lbl_title.set_full_text(clean_track_title(title) or "Загрузка…")
-        self.lbl_meta.set_full_text("Повторное подключение…" if retry else "Открываю трек…")
+        bind(self.lbl_title, clean_track_title(title) or tr("Загрузка…"), 'set_full_text')
+        bind(self.lbl_meta, tr("Повторное подключение…") if retry else tr("Открываю трек…"), 'set_full_text')
         self._set_now_playing_bar(title or "")
         self.search_page.refresh_playing()
         self.lbl_time_now.setText(fmt_time(self._resume_at))
@@ -2865,7 +2896,7 @@ class MusicPlayer(QMainWindow):
         if self._pending is None or request_id != self._stream_generation:
             return
         if self._pending.get("from_wave") and duration_sec > WAVE_MAX_DURATION:
-            self._handle_wave_track_failure("Трек слишком длинный")
+            self._handle_wave_track_failure(tr("Трек слишком длинный"))
             return
         self.player.open(direct_url)
         self._lyrics_on_track_change(cache_only=is_local_path(direct_url))
@@ -2885,7 +2916,7 @@ class MusicPlayer(QMainWindow):
             if self._wave_active:
                 mood = config.data.get("wave_mood", "any")
                 src_label = _source_label(self._pending.get("source"))
-                meta_parts = [f"Волна · {src_label} · {MOODS[mood]['label']}"]
+                meta_parts = [tr("Волна · {} · {}", src_label, tr(MOODS[mood]['label']))]
                 if self._pending.get("uploader"):
                     meta_parts.append(self._pending["uploader"])
             else:
@@ -2895,16 +2926,16 @@ class MusicPlayer(QMainWindow):
                 meta_parts.append(config.data.get("current_playlist") or "Default")
             if is_local_path(direct_url):
                 meta_parts.insert(0, _source_label("local"))
-            self.lbl_meta.set_full_text(" · ".join(meta_parts))
+            bind(self.lbl_meta, join_messages(meta_parts), 'set_full_text')
 
         if duration_sec > 0:
             total_ms = int(round(duration_sec * 1000))
             self.seek_slider.setRange(0, total_ms)
             self.lbl_time_total.setText(fmt_time(total_ms))
 
-        self.lbl_title.set_full_text(clean_track_title(real_title) or "Трек")
+        bind(self.lbl_title, clean_track_title(real_title) or tr("Трек"), 'set_full_text')
         pending = self._pending or {}
-        shown_title = (real_title or pending.get("title") or "Трек").strip()
+        shown_title = (real_title or pending.get("title") or tr("Трек")).strip()
         shown_uploader = str(pending.get("uploader") or "").strip()
         self._set_now_playing_bar(
             f"{shown_uploader} — {shown_title}" if shown_uploader else shown_title)
@@ -2950,16 +2981,16 @@ class MusicPlayer(QMainWindow):
             self.btn_play.setEnabled(True)
             self.btn_play.set_mode("play")
             if is_global_block:
-                self.lbl_meta.set_full_text("YouTube требует cookies / вход (проверка «не бот»)")
-                self.show_toast("YouTube заблокировал поток (нужен cookies.txt или другой VPN/прокси)", 4500)
+                bind(self.lbl_meta, tr("YouTube требует cookies / вход (проверка «не бот»)"), 'set_full_text')
+                self.show_toast(tr("YouTube заблокировал поток (нужен cookies.txt или другой VPN/прокси)"), 4500)
             else:
-                self.lbl_meta.set_full_text("Волна остановлена: не удалось загрузить треки")
-                self.show_toast("Волна остановлена: не удалось извлечь аудиопоток", 3500)
+                bind(self.lbl_meta, tr("Волна остановлена: не удалось загрузить треки"), 'set_full_text')
+                self.show_toast(tr("Волна остановлена: не удалось извлечь аудиопоток"), 3500)
             return
 
-        self.lbl_meta.set_full_text("Трек недоступен, подбираю следующий…")
+        bind(self.lbl_meta, tr("Трек недоступен, подбираю следующий…"), 'set_full_text')
         if self._wave_stream_errors == 1:
-            self.show_toast("Трек недоступен, переключаю на следующий…")
+            self.show_toast(tr("Трек недоступен, переключаю на следующий…"))
         if self._wave_stream_errors >= 3 and self._wave_queue:
             self._wave_queue.clear()
         self.wave_next(auto=True)
@@ -2976,7 +3007,7 @@ class MusicPlayer(QMainWindow):
             self._stream_direct_url = None
             self._end_handled = True
             self.btn_play.set_mode("loading")
-            self.lbl_meta.set_full_text("Нет ответа. Повторяю подключение…")
+            bind(self.lbl_meta, tr("Нет ответа. Повторяю подключение…"), 'set_full_text')
             def retry():
                 if gen == self._stream_generation and not self._shutdown_pending:
                     self.play_url(track["url"], track["title"], track["source"],
@@ -2992,9 +3023,9 @@ class MusicPlayer(QMainWindow):
             return
         self.stop_playback()
         self._retry_track = track
-        self.lbl_meta.set_full_text("Не удалось открыть трек. Нажмите ▶ для повтора")
-        self.show_toast("Файл недоступен" if is_local_path(track["url"]) else
-                        "Не удалось подключиться к площадке", 4000)
+        bind(self.lbl_meta, tr("Не удалось открыть трек. Нажмите ▶ для повтора"), 'set_full_text')
+        self.show_toast(tr("Файл недоступен") if is_local_path(track["url"]) else
+                        tr("Не удалось подключиться к площадке"), 4000)
 
     def _play_pressed_row(self, row):
         item = self.track_list.item(row)
@@ -3013,7 +3044,7 @@ class MusicPlayer(QMainWindow):
         # Запуск из плейлиста на главном экране: очередь поиска не активна.
         self._search_queue_active = False
         self.track_list.setCurrentItem(item)
-        self.play_url(url, data.get("title") or "Трек",
+        self.play_url(url, data.get("title") or tr("Трек"),
                       source=detect_url_source(url, data.get("source", "youtube")),
                       thumb_url=data.get("thumbnail", ""),
                       uploader=data.get("uploader", ""), provider_id=data.get("id", ""))
@@ -3116,7 +3147,7 @@ class MusicPlayer(QMainWindow):
                 if 0 <= idx < len(self._search_queue):
                     track = self._search_queue[idx]
                     self.play_url(track.get("url") or "",
-                                  track.get("title") or "Трек",
+                                  track.get("title") or tr("Трек"),
                                   source=track.get("source", "youtube"),
                                   thumb_url=track.get("thumbnail", ""),
                                   uploader=track.get("uploader", ""), provider_id=track.get("id", ""))
@@ -3176,7 +3207,7 @@ class MusicPlayer(QMainWindow):
         url = str(track.get("url") or "")
         if not url:
             return False
-        self.play_url(url, track.get("title") or "Трек",
+        self.play_url(url, track.get("title") or tr("Трек"),
                       source=track.get("source", "youtube"),
                       thumb_url=track.get("thumbnail", ""), uploader=track.get("uploader", ""),
                       provider_id=track.get("id", ""))
@@ -3185,16 +3216,16 @@ class MusicPlayer(QMainWindow):
     def toggle_shuffle(self):
         self._shuffle = not self._shuffle
         self.btn_shuffle.set_active(self._shuffle)
-        self.show_toast("Перемешивание включено" if self._shuffle else "Перемешивание выключено")
+        self.show_toast(tr("Перемешивание включено") if self._shuffle else tr("Перемешивание выключено"))
 
     def cycle_repeat(self):
         modes = ("off", "all", "one")
-        labels = {"off": "Повтор: выкл", "all": "Повтор: весь список", "one": "Повтор: один трек"}
+        labels = {"off": tr("Повтор: выкл"), "all": tr("Повтор: весь список"), "one": tr("Повтор: один трек")}
         idx = modes.index(self._repeat_mode)
         self._repeat_mode = modes[(idx + 1) % len(modes)]
         self.btn_repeat.set_active(self._repeat_mode != "off")
         self.btn_repeat.set_mode("repeat1" if self._repeat_mode == "one" else "repeat")
-        self.btn_repeat.setToolTip(labels[self._repeat_mode])
+        bind(self.btn_repeat, labels[self._repeat_mode], 'setToolTip')
         self.show_toast(labels[self._repeat_mode])
 
     def stop_playback(self):
@@ -3222,7 +3253,7 @@ class MusicPlayer(QMainWindow):
         self.lbl_time_now.setText("00:00")
         self.lbl_time_total.setText("--:--")
         self.seek_slider.setRange(0, 0)
-        self.lbl_meta.set_full_text("Воспроизведение остановлено")
+        bind(self.lbl_meta, tr("Воспроизведение остановлено"), 'set_full_text')
         self._set_now_playing_bar("")
 
     def set_volume(self, value):
@@ -3285,12 +3316,12 @@ class MusicPlayer(QMainWindow):
             if (not self._stream_has_played and duration > 2000 or
                     duration > 10000 and self._last_position + 6500 < duration
                     and not is_local_path(self._stream_direct_url)):
-                self.on_stream_error(self._stream_generation, "Поток прерван")
+                self.on_stream_error(self._stream_generation, tr("Поток прерван"))
             elif not self.next_track(auto=True):
-                self.lbl_meta.set_full_text("Плейлист закончился")
+                bind(self.lbl_meta, tr("Плейлист закончился"), 'set_full_text')
             return
         if state == vlc.State.Error or now - self._last_progress > 14:
-            self.on_stream_error(self._stream_generation, "Воспроизведение прервано")
+            self.on_stream_error(self._stream_generation, tr("Воспроизведение прервано"))
             return
 
         length = 0
@@ -3410,7 +3441,7 @@ class MusicPlayer(QMainWindow):
         if not hasattr(self, "_toast"):
             return
         self._toast.setTextFormat(Qt.TextFormat.PlainText)
-        self._toast.setText(text)
+        bind(self._toast, text)
         self._toast.adjustSize()
         self._place_toast()
         self._toast.show()
@@ -3545,6 +3576,8 @@ if __name__ == "__main__":
     palette.setColor(QPalette.ColorRole.HighlightedText, QColor(theme["accent_text"]))
     app.setPalette(palette)
 
+    if not choose_initial_language():
+        sys.exit(0)
     window = MusicPlayer()
     window.show()
     _apply_window_app_id(int(window.winId()))

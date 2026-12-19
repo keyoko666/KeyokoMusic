@@ -7,6 +7,7 @@ build_wave_queries и т.д.) и все QThread-воркеры: поиск, по
 через common (call_network_with_proxy / get_config), чтобы не было циклов.
 """
 
+from locales import tr
 import logging
 import os
 import random
@@ -471,7 +472,7 @@ class StreamWorker(QObject):
                     self.duration_ready.emit(request_id, duration)
                 return
             if is_local_path(url):
-                self.stream_error.emit(request_id, "Файл не найден")
+                self.stream_error.emit(request_id, tr("Файл не найден"))
                 return
             stream_info = network_call(get_stream_url, url, timeout=18,
                                        cancel=thread.isInterruptionRequested)
@@ -479,7 +480,7 @@ class StreamWorker(QObject):
                 return
 
             audio_url = ""
-            real_title = title or "Трек"
+            real_title = title or tr("Трек")
             duration_sec = 0
             thumb_url = ""
             err_msg = ""
@@ -519,7 +520,7 @@ class StreamWorker(QObject):
             if audio_url:
                 self.stream_ready.emit(request_id, audio_url, real_title, duration_sec, thumb_url)
             else:
-                self.stream_error.emit(request_id, err_msg or "Не удалось извлечь аудиопоток")
+                self.stream_error.emit(request_id, err_msg or tr("Не удалось извлечь аудиопоток"))
         except Exception as e:
             if not thread.isInterruptionRequested():
                 self.stream_error.emit(request_id, str(e))
@@ -542,7 +543,7 @@ class StreamThread(QThread):
 # --- ПОТОК СКАЧИВАНИЯ ТРЕКОВ, ОТМЕЧЕННЫХ ЗВЁЗДОЧКОЙ ---
 class LikesDownloadThread(QThread):
     progress = pyqtSignal(int, int, str, int)
-    finished_ok = pyqtSignal(bool, str)
+    finished_ok = pyqtSignal(bool, object)
     downloaded = pyqtSignal(str, dict)
     checked = pyqtSignal(str)
 
@@ -590,7 +591,7 @@ class LikesDownloadThread(QThread):
             def stopped():
                 return self.isInterruptionRequested() or key in self.cancelled
             if self.isInterruptionRequested():
-                self.finished_ok.emit(False, "Скачивание остановлено")
+                self.finished_ok.emit(False, tr("Скачивание остановлено"))
                 return
             if stopped():
                 continue
@@ -615,7 +616,7 @@ class LikesDownloadThread(QThread):
             finally:
                 self.keys.discard(key)
                 self.checked.emit(key)
-        self.finished_ok.emit(done == total, f"Скачано {done} из {total}")
+        self.finished_ok.emit(done == total, tr("Скачано {} из {}", done, total))
 
 
 # --- ПОТОК ЗАГРУЗКИ ОБЛОЖЕК (Thumbnails) ---
@@ -748,7 +749,7 @@ class UrlInfoWorker(QObject):
                     pass
 
             if not title:
-                title = os.path.basename(url.rstrip("/")) or "Без названия"
+                title = os.path.basename(url.rstrip("/")) or tr("Без названия")
 
             if not thread.isInterruptionRequested():
                 self.info_ready.emit(url, title, uploader)
@@ -822,7 +823,7 @@ class MixWorker(QObject):
             if results:
                 self.mix_ready.emit(request_id, name, interleave_by_source(results)[:20])
             else:
-                self.mix_failed.emit(request_id, name, "Не удалось собрать подборку")
+                self.mix_failed.emit(request_id, name, tr("Не удалось собрать подборку"))
         except Exception as e:
             if not thread.isInterruptionRequested():
                 self.mix_failed.emit(request_id, name, str(e))
@@ -917,7 +918,7 @@ class WaveWorker(QObject):
             if thread.isInterruptionRequested():
                 return
             if not candidates:
-                self.wave_error.emit(request_id, "Не удалось подобрать подходящие треки")
+                self.wave_error.emit(request_id, tr("Не удалось подобрать подходящие треки"))
                 return
 
             scored = []

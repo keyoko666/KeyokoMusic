@@ -12,6 +12,8 @@ VK Музыка), кнопка ⤢ (развернуть трек на глав�
 повторный клик по играющему треку — пауза.
 """
 
+from locales import tr
+from translation_ui import bind
 from PyQt6.QtCore import QSize, Qt, pyqtSignal
 from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QPushButton, QStackedWidget,
@@ -25,7 +27,7 @@ ROW_H = 68
 
 def _label(text, name, align=None):
     """QLabel с objectName (для QSS из styles.py)."""
-    w = QLabel(text)
+    w = bind(QLabel(), text)
     w.setObjectName(name)
     if align is not None:
         w.setAlignment(align)
@@ -36,12 +38,12 @@ def _button(text, name, tip=None):
     """QPushButton с objectName (для QSS из styles.py)."""
     if name == "RowAction":
         return RowButton(text, tip)
-    b = QPushButton(text)
+    b = bind(QPushButton(), text)
     b.setObjectName(name)
     b.setCursor(Qt.CursorShape.PointingHandCursor)
     b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     if tip:
-        b.setToolTip(tip)
+        bind(b, tip, 'setToolTip')
     return b
 
 
@@ -57,7 +59,7 @@ class SearchRow(SongCard):
         self.data = {
             "id": str(track.get("id") or ""),
             "index": index,
-            "title": track.get("title") or "Без названия",
+            "title": track.get("title") or tr("Без названия"),
             "url": url,
             "uploader": track.get("uploader", ""),
             "source": track.get("source", "youtube"),
@@ -70,7 +72,7 @@ class SearchRow(SongCard):
         lay = self.build_row(self.owner._search_thumb(url))
 
         self.btn_expand = _button("⤢", "RowAction",
-                                  "Развернуть трек на главный экран")
+                                  tr("Развернуть трек на главный экран"))
         self.btn_expand.setFixedSize(34, 34)
         self.btn_expand.clicked.connect(
             lambda: owner.on_search_expand(self.data))
@@ -90,10 +92,11 @@ class SearchRow(SongCard):
         url = self.data["url"]
         member = self.owner.is_in_current_playlist(url)
         self.btn_list.setText("−" if member else "+")
-        self.btn_list.setToolTip("Убрать только из текущего плейлиста" if member
-                                 else "Добавить в текущий плейлист")
+        tip = (tr("Убрать только из текущего плейлиста") if member
+               else tr("Добавить в текущий плейлист"))
+        bind(self.btn_list, tip, "setToolTip")
+        bind(self.btn_list, tip, "setAccessibleName")
         self.btn_star.refresh()
-        self.btn_list.setAccessibleName(self.btn_list.toolTip())
 
     def mousePressEvent(self, event):
         """Одиночный клик запускает трек; повторный клик — пауза/снятие паузы."""
@@ -130,11 +133,11 @@ class SearchPage(QWidget):
         # --- шапка: «← Назад» + заголовок с текстом запроса ---
         head = QHBoxLayout()
         head.setSpacing(10)
-        self.btn_back = _button("← Назад", "Source",
-                                "Вернуться на главный экран")
+        self.btn_back = _button(tr("← Назад"), "Source",
+                                tr("Вернуться на главный экран"))
         self.btn_back.clicked.connect(self.back_clicked)
         head.addWidget(self.btn_back)
-        self.title_label = _label("Результаты поиска", "H1")
+        self.title_label = _label(tr("Результаты поиска"), "H1")
         head.addWidget(self.title_label)
         self.count_label = _label("", "Tiny")
         head.addWidget(self.count_label)
@@ -145,12 +148,12 @@ class SearchPage(QWidget):
         search_row = QHBoxLayout()
         search_row.setSpacing(8)
         self.input = QLineEdit()
-        self.input.setPlaceholderText("Найти трек (YouTube · SoundCloud · VK)…")
+        bind(self.input, tr("Найти трек (YouTube · SoundCloud · VK)…"), 'setPlaceholderText')
         self.input.setClearButtonEnabled(True)
         self.input.returnPressed.connect(self._emit_search)
         search_row.addWidget(self.input, 1)
-        self.btn_find = _button("Найти", "Accent",
-                                "Искать по всем площадкам (Enter)")
+        self.btn_find = _button(tr("Найти"), "Accent",
+                                tr("Искать по всем площадкам (Enter)"))
         self.btn_find.setMinimumWidth(88)
         self.btn_find.clicked.connect(self._emit_search)
         search_row.addWidget(self.btn_find)
@@ -173,7 +176,7 @@ class SearchPage(QWidget):
         self.search_requested.emit(self.input.text().strip())
 
     def _set_message(self, text):
-        self.message.setText(text)
+        bind(self.message, text)
         self.stack.setCurrentIndex(1)
 
     # ------------------------------------------------------------------
@@ -188,28 +191,28 @@ class SearchPage(QWidget):
     def start(self, query, title):
         """Поиск запущен: показываем запрос, статус «Ищу…», чистим список."""
         self.set_query_text(query)
-        self.title_label.setText(title or "Результаты поиска")
-        self.count_label.setText("")
-        self.btn_find.setText("Поиск…")
+        bind(self.title_label, title or tr("Результаты поиска"))
+        bind(self.count_label, "")
+        bind(self.btn_find, tr("Поиск…"))
         self.btn_find.setEnabled(True)
         self.result_list.clear()
-        self._set_message("Ищу…")
+        self._set_message(tr("Ищу…"))
 
     def show_empty(self, text):
         """Поиск ничего не нашёл (или упал) — показываем статус."""
-        self.count_label.setText("")
+        bind(self.count_label, "")
         self.set_searching(False)
         self.result_list.clear()
-        self._set_message(text or "Ничего не найдено")
+        self._set_message(text or tr("Ничего не найдено"))
 
     def set_searching(self, busy):
-        self.btn_find.setText("Поиск…" if busy else "Найти")
+        bind(self.btn_find, tr("Поиск…") if busy else tr("Найти"))
         self.btn_find.setEnabled(not busy)
 
     def show_message(self, title, message):
         """Статус-экран без результатов (используется авто-миксами)."""
-        self.title_label.setText(title)
-        self.count_label.setText("")
+        bind(self.title_label, title)
+        bind(self.count_label, "")
         self.set_searching(False)
         self.result_list.clear()
         self._set_message(message)
@@ -234,13 +237,13 @@ class SearchPage(QWidget):
             self.result_list.setItemWidget(
                 item, SearchRow(self.owner, item, index, track))
         if title:
-            self.title_label.setText(title)
-        self.count_label.setText(subtitle or f"Треков · {len(tracks)}")
+            bind(self.title_label, title)
+        bind(self.count_label, subtitle or tr("Треков · {}", len(tracks)))
         self.set_searching(False)
         if tracks:
             self.stack.setCurrentIndex(0)
         else:
-            self._set_message("Ничего не найдено")
+            self._set_message(tr("Ничего не найдено"))
 
     def refresh_playing(self):
         for row in range(self.result_list.count()):

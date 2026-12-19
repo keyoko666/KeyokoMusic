@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from locales import tr
 import html
 import http.cookiejar
 import json
@@ -286,8 +287,7 @@ def get_stream_url(track_url: str, proxy: str = "") -> dict:
                     return {
                         **empty_result,
                         "error": (
-                            "YouTube заблокировал запрос проверкой «не бот». "
-                            "Положите cookies.txt в папку с плеером или смените VPN/прокси."
+                            tr("YouTube заблокировал запрос проверкой «не бот». Положите cookies.txt в папку с плеером или смените VPN/прокси.")
                         ),
                     }
                 raise last_exc
@@ -730,7 +730,7 @@ class _VKHttpClient:
         if jar is None:
             jar = _load_vk_cookies()
         if jar is None:
-            raise _VKAuthError(_VK_AUTH_HINT)
+            raise _VKAuthError(tr(_VK_AUTH_HINT))
         self.cookies = _mirror_vk_cookies(jar)
         handlers: list[Any] = [urllib.request.HTTPCookieProcessor(self.cookies)]
         if self.proxy:
@@ -1011,7 +1011,7 @@ def _vk_session(
     if jar is None:
         jar = _load_vk_cookies()
     if jar is None:
-        raise _VKAuthError(_VK_AUTH_HINT)
+        raise _VKAuthError(tr(_VK_AUTH_HINT))
     client = _VKHttpClient(proxy=proxy, jar=jar)
     last_error: Optional[Exception] = None
     for host in ("https://vk.com", "https://vk.ru"):
@@ -1027,12 +1027,12 @@ def _vk_session(
         if user_id > 0:
             client.vk_host = host
             return client, user_id
-        last_error = _VKAuthError(_VK_AUTH_HINT)
+        last_error = _VKAuthError(tr(_VK_AUTH_HINT))
     if isinstance(last_error, _VKAuthError):
         raise last_error
     if last_error is not None:
         raise last_error
-    raise _VKAuthError(_VK_AUTH_HINT)
+    raise _VKAuthError(tr(_VK_AUTH_HINT))
 
 
 def _vk_api_call(method: str, params: dict[str, Any], token: str, proxy: str = "") -> dict[str, Any]:
@@ -1060,10 +1060,10 @@ def _vk_api_call(method: str, params: dict[str, Any], token: str, proxy: str = "
             data = json.loads(raw.decode("utf-8", "replace"))
             if isinstance(data, dict):
                 return data
-            errors.append("некорректный ответ VK API")
+            errors.append(tr("некорректный ответ VK API"))
         except Exception as exc:
             errors.append(f"{type(exc).__name__}: {exc}")
-    detail = "; ".join(errors[-2:]) or "сервис недоступен"
+    detail = "; ".join(errors[-2:]) or tr("сервис недоступен")
     return {"error": {"error_code": -1, "error_msg": detail}}
 
 
@@ -1266,10 +1266,10 @@ def _vk_short_network_error(exc: Exception) -> str:
     msg = str(exc or "").strip() or type(exc).__name__
     low = msg.lower()
     if "captcha" in low:
-        return "VK требует проверку (captcha). Войдите на vk.com в браузере заново."
+        return tr("VK требует проверку (captcha). Войдите на vk.com в браузере заново.")
     if "timed out" in low or "timeout" in low:
-        return "VK не отвечает (таймаут). Проверьте интернет, VPN или прокси."
-    return f"VK недоступен: {msg[:180]}"
+        return tr("VK не отвечает (таймаут). Проверьте интернет, VPN или прокси.")
+    return tr("VK недоступен: {}", msg[:180])
 
 
 def _vk_search_web(
@@ -1346,11 +1346,11 @@ def _vk_search_web(
             return []
         low = text.lower()
         if "captcha" in low:
-            errors.append("VK требует проверку (captcha)")
+            errors.append(tr("VK требует проверку (captcha)"))
         elif "login" in (resp.url or "").lower() or "login.vk" in low:
-            errors.append("сессия VK не авторизована")
+            errors.append(tr("сессия VK не авторизована"))
         else:
-            errors.append("VK вернул неожиданный ответ")
+            errors.append(tr("VK вернул неожиданный ответ"))
 
     # Старый мобильный веб-поиск как запасной вариант.
     for host in ("https://m.vk.com", "https://m.vk.ru"):
@@ -1434,7 +1434,7 @@ def _vk_search_tracks(query: str, limit: int = 15, proxy: str = "") -> list[dict
         else:
             data = _vk_api_call("audio.search", {"q": clean_q, "count": limit, "auto_complete": 1}, token, proxy=proxy)
         if "error" in data:
-            api_error = str(data["error"].get("error_msg") or "Ошибка VK API")
+            api_error = str(data["error"].get("error_msg") or tr("Ошибка VK API"))
         else:
             response = data.get("response")
             if isinstance(response, dict):
@@ -1462,9 +1462,9 @@ def _vk_search_tracks(query: str, limit: int = 15, proxy: str = "") -> list[dict
             _LAST_VK_ERROR = f"VK API: {api_error}. {_LAST_VK_ERROR}"[:500]
         return []
     if api_error:
-        _LAST_VK_ERROR = f"VK API: {api_error}. {_VK_AUTH_HINT}"[:500]
+        _LAST_VK_ERROR = f"VK API: {api_error}. {tr(_VK_AUTH_HINT)}"[:500]
     else:
-        _LAST_VK_ERROR = _VK_AUTH_HINT
+        _LAST_VK_ERROR = tr(_VK_AUTH_HINT)
     return []
 
 
@@ -1480,12 +1480,12 @@ def _vk_get_stream_url(track_url: str, proxy: str = "") -> dict:
     }
     m = _VK_AUDIO_URL_RE.search(track_url or "")
     if not m:
-        return {**empty_result, "error": "Неверная ссылка на трек VK"}
+        return {**empty_result, "error": tr("Неверная ссылка на трек VK")}
     owner_id, audio_id, access_key = m.group(1), m.group(2), m.group(3) or ""
     try:
         owner_int, audio_int = int(owner_id), int(audio_id)
     except (TypeError, ValueError):
-        return {**empty_result, "error": "Неверная ссылка на трек VK"}
+        return {**empty_result, "error": tr("Неверная ссылка на трек VK")}
     query_hash = parse_qs(urlparse(track_url).query).get("hash", [""])[0]
     hash_value = (query_hash or access_key or "").strip()
 
@@ -1500,16 +1500,16 @@ def _vk_get_stream_url(track_url: str, proxy: str = "") -> dict:
         full_id = f"{owner_id}_{audio_id}_{access_key}" if access_key else f"{owner_id}_{audio_id}"
         data = _vk_api_call("audio.getById", {"audios": full_id}, token, proxy=proxy)
         if "error" in data:
-            api_error = str(data["error"].get("error_msg") or "Ошибка VK API")
+            api_error = str(data["error"].get("error_msg") or tr("Ошибка VK API"))
         else:
             resp_list = data.get("response") or []
             item = resp_list[0] if isinstance(resp_list, list) and resp_list else None
             if not isinstance(item, dict):
-                api_error = "трек VK не найден"
+                api_error = tr("трек VK не найден")
             else:
                 stream = str(item.get("url") or "").strip()
                 if not stream:
-                    api_error = "VK не вернул ссылку на аудио"
+                    api_error = tr("VK не вернул ссылку на аудио")
                 else:
                     d = _vk_item_to_dict(item) or {}
                     result = {
@@ -1536,11 +1536,11 @@ def _vk_get_stream_url(track_url: str, proxy: str = "") -> dict:
             last_exc = exc
             continue
         if found_tuple is None:
-            last_exc = _VKHTTPError("VK не вернул аудиоданные трека")
+            last_exc = _VKHTTPError(tr("VK не вернул аудиоданные трека"))
             continue
         stream = _vk_stream_from_tuple(found_tuple, user_id=user_id)
         if not stream:
-            last_exc = _VKHTTPError("VK не отдал ссылку на аудио (трек может быть недоступен)")
+            last_exc = _VKHTTPError(tr("VK не отдал ссылку на аудио (трек может быть недоступен)"))
             continue
         d = _vk_tuple_to_dict(found_tuple) or {}
         result = {
@@ -1558,9 +1558,9 @@ def _vk_get_stream_url(track_url: str, proxy: str = "") -> dict:
         if api_error:
             msg = f"VK API: {api_error}. {msg}"
     elif api_error:
-        msg = f"VK API: {api_error}. {_VK_AUTH_HINT}"
+        msg = f"VK API: {api_error}. {tr(_VK_AUTH_HINT)}"
     else:
-        msg = _VK_AUTH_HINT
+        msg = tr(_VK_AUTH_HINT)
     _LAST_VK_ERROR = msg[:500]
     return {**empty_result, "error": msg}
 

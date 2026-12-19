@@ -10,6 +10,7 @@
 import os
 from PyQt6.QtGui import QColor
 
+from locales import tr
 from common import DEFAULT_FONT, get_config, icon_path
 
 
@@ -140,6 +141,16 @@ for key, family, lights in (
     THEMES[key].update(font=family, lights=lights)
 
 THEME_ORDER = list(THEMES)
+
+
+def theme_label(theme):
+    """Keep translated display names separate from persistent theme keys."""
+    return tr(theme["label"])
+
+
+def theme_hint(theme):
+    return tr(theme["hint"])
+
 CURRENT_THEME_KEY = "gothic"
 
 # Палитра акцентов для переключателя в настройках

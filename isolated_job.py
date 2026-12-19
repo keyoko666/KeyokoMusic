@@ -1,4 +1,5 @@
 """Cancellable boundary for blocking third-party clients. JSON via pipes only."""
+from locales import tr, language, set_language
 import json
 import os
 import subprocess
@@ -23,7 +24,7 @@ def run_job(name, args, options=None, *, token="", cancel=lambda: False, timeout
         if cancel():
             raise Cancelled()
         if time.monotonic() >= limit:
-            raise TimeoutError("Превышено время ожидания ответа")
+            raise TimeoutError(tr("Превышено время ожидания ответа"))
 
     check()
     while not slot.acquire(timeout=.08):
@@ -32,7 +33,7 @@ def run_job(name, args, options=None, *, token="", cancel=lambda: False, timeout
         check()
         cmd = ([sys.executable, "--keyoko-job"] if getattr(sys, "frozen", False)
                else [sys.executable, "-B", str(Path(__file__).resolve())])
-        data = json.dumps([name, args, options or {}, token]).encode()
+        data = json.dumps([name, args, options or {}, token, language()]).encode()
         with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
@@ -49,7 +50,7 @@ def run_job(name, args, options=None, *, token="", cancel=lambda: False, timeout
                     proc.kill()
                     proc.communicate()
         if proc.returncode:
-            raise RuntimeError("Сетевой процесс завершился с ошибкой")
+            raise RuntimeError(tr("Сетевой процесс завершился с ошибкой"))
         ok, result = json.loads(raw)
         if not ok:
             raise RuntimeError(result)
@@ -62,7 +63,8 @@ def main():
     output = sys.stdout.buffer
     sys.stdout = sys.stderr
     try:
-        name, args, options, token = json.load(sys.stdin.buffer)
+        name, args, options, token, *locale = json.load(sys.stdin.buffer)
+        set_language(locale[0] if locale else "ru")
         if name == "lyrics":
             from syncedlyrics import search
             value = search(*args, **options)

@@ -1,4 +1,5 @@
 """Persistent favourites, exact offline identities and recoverable settings."""
+from locales import tr
 import ctypes
 import base64
 import json
@@ -57,7 +58,7 @@ def _protect(raw, decrypt=False):
     crypt = ctypes.windll.crypt32
     operation = crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
     if not operation(ctypes.byref(src), None, None, None, None, 1, ctypes.byref(result)):
-        raise OSError("Не удалось обработать защищённые настройки Windows")
+        raise OSError(tr("Не удалось обработать защищённые настройки Windows"))
     try:
         return ctypes.string_at(result.data, result.size)
     finally:
@@ -95,7 +96,7 @@ def secrets_for_ui(data):
 
 def save_config(path, data):
     if not valid_config(data):
-        raise ValueError("Повреждена структура библиотеки")
+        raise ValueError(tr("Повреждена структура библиотеки"))
     path = Path(path)
     try:
         last = path.read_text(encoding="utf-8-sig")

@@ -7,6 +7,8 @@ lyrics_ui.py — живые тексты песен (Lyrics / караоке) д
 подсветка активной строки в такт воспроизведению и перемотка по клику.
 """
 
+from locales import tr
+from translation_ui import bind
 import bisect
 import os
 import re
@@ -290,11 +292,11 @@ class LyricsPanel(QWidget):
 
         head = QHBoxLayout()
         head.setSpacing(8)
-        self._header = QLabel("Текст песни")
+        self._header = bind(QLabel(), tr("Текст песни"))
         head.addWidget(self._header)
         head.addStretch(1)
         btn_close = IconButton("close", 26, object_name="IconBtn")
-        btn_close.setToolTip("Закрыть текст")
+        bind(btn_close, tr("Закрыть текст"), 'setToolTip')
         btn_close.clicked.connect(self._close)
         head.addWidget(btn_close)
         root.addLayout(head)
@@ -303,18 +305,18 @@ class LyricsPanel(QWidget):
         controls = QHBoxLayout(self._controls)
         controls.setContentsMargins(0, 0, 0, 0)
         controls.setSpacing(6)
-        self._later = QPushButton("−0,1 с  F7")
+        self._later = bind(QPushButton(), tr("−0,1 с  F7"))
         self._reset = QPushButton()
-        self._earlier = QPushButton("+0,1 с  F8")
+        self._earlier = bind(QPushButton(), tr("+0,1 с  F8"))
         for button in (self._later, self._reset, self._earlier):
             button.setObjectName("Source")
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             controls.addWidget(button)
         QShortcut(QKeySequence("F7"), self._controls, self._later.click)
         QShortcut(QKeySequence("F8"), self._controls, self._earlier.click)
-        self._later.setToolTip("Подсвечивать на 0,1 с позже (F7)")
-        self._earlier.setToolTip("Подсвечивать на 0,1 с раньше (F8)")
-        self._reset.setToolTip("Сбросить сдвиг до +120 мс")
+        bind(self._later, tr("Подсвечивать на 0,1 с позже (F7)"), 'setToolTip')
+        bind(self._earlier, tr("Подсвечивать на 0,1 с раньше (F8)"), 'setToolTip')
+        bind(self._reset, tr("Сбросить сдвиг до +120 мс"), 'setToolTip')
         self._later.clicked.connect(lambda: self._adjust(-100))
         self._earlier.clicked.connect(lambda: self._adjust(100))
         self._reset.clicked.connect(lambda: self._adjust(0))
@@ -434,10 +436,10 @@ class LyricsPanel(QWidget):
         self._idx = -1
         self._lines.clear()
         if not terms:
-            self._show_status("Текст песни не найден")
+            self._show_status(tr("Текст песни не найден"))
             self.show()
             return
-        self._show_status("Ищем текст песни…")
+        self._show_status(tr("Ищем текст песни…"))
         self.show()
         worker = LyricsWorker(self, terms, key, cache_only=cache_only)
         worker.found.connect(self._on_found)
@@ -451,7 +453,7 @@ class LyricsPanel(QWidget):
             self._workers.remove(worker)
 
     def _show_status(self, text):
-        self._status.setText(text)
+        bind(self._status, text)
         self._status.show()
         self._lines.hide()
 
@@ -467,7 +469,7 @@ class LyricsPanel(QWidget):
         self._idx = -1
         self._lines.clear()
         if self._kind == "none":
-            self._show_status("Текст песни не найден")
+            self._show_status(tr("Текст песни не найден"))
             return
         self._hide_status()
         for entry in lines:
@@ -497,7 +499,7 @@ class LyricsPanel(QWidget):
         return self._offsets.get(self._term, self.BASE_LEAD_MS)
 
     def _update_offset_label(self):
-        self._reset.setText(f"{self._lead_ms():+d} мс")
+        bind(self._reset, tr("{} мс", format(self._lead_ms(), '+d')))
 
     def _adjust(self, delta):
         if delta:

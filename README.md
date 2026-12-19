@@ -1,7 +1,7 @@
 <div align="center">
   <img src="icons/rei_chibi.png" width="104" alt="Иконка Keyoko Music">
   <h1>Keyoko Music 2.0</h1>
-  <p>Плеер для Windows с поиском на YouTube, SoundCloud и VK</p>
+  <p>Плеер для Windows с поиском на YouTube, SoundCloud и VK · RU / EN</p>
   <p><a href="https://github.com/keyoko666/KeyokoMusic/releases"><b>Скачать Keyoko Music 2.0 для Windows x64</b></a></p>
   <p>Для звука нужен <a href="https://www.videolan.org/vlc/download-windows.html">VLC Media Player 64-bit</a></p>
 </div>
@@ -23,6 +23,12 @@
 3. Запустите `KeyokoMusic_v2.0.exe`. Устанавливать Python для готовой сборки не нужно.
 
 Найдите песню и поставьте ★. Плеер добавит её в «Библиотеку» и автоматически начнёт скачивание для прослушивания без сети.
+
+## Язык интерфейса · Interface language
+
+При первом запуске выберите **RU (Русский)** или **EN (English)**. Плеер запомнит выбор. Чтобы переключиться позже, откройте **Настройки → Язык / Language**. Изменение применяется сразу, без перезапуска и остановки трека.
+
+Choose **RU (Русский)** or **EN (English)** on first launch. To switch later, go to **Settings → Язык / Language**. Your choice is saved immediately and playback continues.
 
 ## Музыка
 

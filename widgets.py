@@ -6,6 +6,9 @@
 темы/цвета — через styles, поток скачивания — из workers.
 """
 
+from locales import tr
+from translation_ui import bind, activate_language
+from locales import language
 import copy
 import math
 import os
@@ -19,7 +22,7 @@ from common import (_format_entry_duration, APP_NAME, APP_SUBTITLE, DEFAULT_FONT
                     init_app_fonts, is_local_path, key_display, qt_key_to_name,
                     resource_path, safe_paint, star_rect_for, starred_tracks)
 
-from styles import (ACCENT_PALETTE, CURRENT_THEME_KEY, THEMES, THEME_ORDER,
+from styles import (theme_label, theme_hint, ACCENT_PALETTE, CURRENT_THEME_KEY, THEMES, THEME_ORDER,
                     _luminance, accent_color_for, current_theme)
 
 
@@ -89,7 +92,7 @@ class CoverView(QWidget):
         self.setAutoFillBackground(False)
         self.setStyleSheet("background: transparent;")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("Клик — открыть обложку на весь экран")
+        bind(self, tr("Клик — открыть обложку на весь экран"), 'setToolTip')
         self._pm = None
         self._hover = 0.0
         self._radius = 18.0
@@ -201,7 +204,7 @@ class CoverViewer(QWidget):
         self._title = title or ""
         self._closing = False
         self._fade_anim = None
-        self.setWindowTitle(self._title or "Обложка")
+        bind(self, self._title or tr("Обложка"), 'setWindowTitle')
 
     def _fade(self, start, end, on_finished=None):
         anim = QPropertyAnimation(self, b"windowOpacity", self)
@@ -256,7 +259,7 @@ class CoverViewer(QWidget):
         painter.setPen(hint_color)
         painter.drawText(self.rect().adjusted(0, 0, 0, -22),
                          Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom,
-                         "Клик или Esc — закрыть")
+                         tr("Клик или Esc — закрыть"))
         painter.end()
 
     def mousePressEvent(self, event):
@@ -540,7 +543,7 @@ class SeekSlider(HoverMotion, QSlider):
         self.setPageStep(5000)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumHeight(24)
-        self.setAccessibleName("Перемотка")
+        bind(self, tr("Перемотка"), 'setAccessibleName')
         self._display = float(self.value())
         self._progress = QVariantAnimation(self)
         self._handle = QPixmap()
@@ -684,12 +687,12 @@ class SearchIndicator(QWidget):
         if state == "loading":
             self._cross_anim.stop()
             self._cross_progress = 0.0
-            self.setToolTip("Выполняется поиск…")
+            bind(self, tr("Выполняется поиск…"), 'setToolTip')
             self._animate_width(28)
             self._spin_timer.start()
         elif state == "empty":
             self._spin_timer.stop()
-            self.setToolTip("Ничего не найдено")
+            bind(self, tr("Ничего не найдено"), 'setToolTip')
             self._animate_width(28)
             self._cross_anim.stop()
             self._cross_anim.setStartValue(0.0)
@@ -699,7 +702,7 @@ class SearchIndicator(QWidget):
             self._spin_timer.stop()
             self._cross_anim.stop()
             self._cross_progress = 0.0
-            self.setToolTip("")
+            bind(self, "", 'setToolTip')
             self._animate_width(0)
         self.update()
 
@@ -771,7 +774,7 @@ class SearchDelegate(QStyledItemDelegate):
             font.setPointSize(9)
             painter.setFont(font)
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter,
-                             data.get("text") or "Пусто")
+                             data.get("text") or tr("Пусто"))
             painter.restore()
             return
 
@@ -817,7 +820,7 @@ class SearchDelegate(QStyledItemDelegate):
         title_font.setBold(True)
         painter.setFont(title_font)
         painter.setPen(QColor(240, 240, 248, 240))
-        title = data.get("title") or "Без названия"
+        title = data.get("title") or tr("Без названия")
         metrics = painter.fontMetrics()
         painter.drawText(QRect(thumb_rect.right() + 12, rect.center().y() - 20, text_width, 22),
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
@@ -958,10 +961,10 @@ class Artwork(QWidget):
 
 
 def short_label(text, role):
-    label = ElidedLabel(text)
+    label = bind(ElidedLabel(), text, 'set_full_text')
     label.setObjectName(role)
     label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-    label.setToolTip(text)
+    bind(label, text, 'setToolTip')
     return label
 
 
@@ -973,8 +976,8 @@ class RowButton(HoverMotion, QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         if tip:
-            self.setToolTip(tip)
-            self.setAccessibleName(tip)
+            bind(self, tip, 'setToolTip')
+            bind(self, tip, 'setAccessibleName')
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -1032,15 +1035,15 @@ class StarButton(RowButton):
         starred = self.owner.is_starred(url)
         self.setText("★" if starred else "☆")
         if not starred:
-            tip = "В избранное и скачать"
+            tip = tr("В избранное и скачать")
         elif find_downloaded_track(url, self.track.get("id", "")):
-            tip = "Локальная копия скачана\nСнять звезду и удалить скачанную копию"
+            tip = tr("Локальная копия скачана\nСнять звезду и удалить скачанную копию")
         elif self.owner.download_pending(self.key):
-            tip = "В избранном (скачивается...)"
+            tip = tr("В избранном (скачивается...)")
         else:
-            tip = "В избранном (не скачан)"
-        self.setToolTip(tip)
-        self.setAccessibleName(tip)
+            tip = tr("В избранном (не скачан)")
+        bind(self, tip, 'setToolTip')
+        bind(self, tip, 'setAccessibleName')
 
     def event(self, event):
         if event.type() == QEvent.Type.ToolTip:
@@ -1077,9 +1080,9 @@ class SongCard(GlassCard):
         text = QVBoxLayout()
         text.setSpacing(1)
         text.addWidget(short_label(data["title"], "TrackTitle"))
-        text.addWidget(short_label(data["uploader"] or "Неизвестный исполнитель", "TrackArtist"))
+        text.addWidget(short_label(data["uploader"] or tr("Неизвестный исполнитель"), "TrackArtist"))
         lay.addLayout(text, 1)
-        source = QLabel(_source_label(data["source"]))
+        source = bind(QLabel(), _source_label(data["source"]))
         source.setObjectName("SourceBadge")
         source.setAlignment(Qt.AlignmentFlag.AlignCenter)
         source.setFixedHeight(26)
@@ -1098,7 +1101,7 @@ class SongCard(GlassCard):
             return
         self.playing = self.data["playing"] = status
         self.item.setData(Qt.ItemDataRole.UserRole, self.data)
-        self.number.setText("▶" if status else str(self.data["index"]+1))
+        bind(self.number, "▶" if status else str(self.data["index"]+1))
         self.number.setObjectName("PlayingNumber" if status else "Tiny")
         self.number.style().polish(self.number)
         self.update()
@@ -1189,7 +1192,7 @@ class TrackDelegate(QStyledItemDelegate):
             painter.drawText(QRect(end-width, rect.y(), width, rect.height()),
                              align | Qt.AlignmentFlag.AlignRight, duration)
             end -= width
-        for line, value in enumerate((data.get("title") or "Без названия",
+        for line, value in enumerate((data.get("title") or tr("Без названия"),
                                       data.get("uploader") or _source_label(data.get("source")))):
             font.setPointSizeF(10 if not line else 9)
             font.setBold(not line)
@@ -1381,7 +1384,7 @@ class HotkeyCapture(QPushButton):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._value = value or ""
         self._capturing = False
-        self.setText(key_display(self._value))
+        bind(self, key_display(self._value))
         self.setProperty("capturing", "False")
         self.clicked.connect(self.start_capture)
 
@@ -1390,7 +1393,7 @@ class HotkeyCapture(QPushButton):
 
     def set_value(self, value):
         self._value = value or ""
-        self.setText(key_display(self._value))
+        bind(self, key_display(self._value))
 
     def _set_capturing(self, state):
         self._capturing = state
@@ -1401,7 +1404,7 @@ class HotkeyCapture(QPushButton):
 
     def start_capture(self):
         self._set_capturing(True)
-        self.setText("Нажмите клавишу…")
+        bind(self, tr("Нажмите клавишу…"))
         self.setFocus()
 
     def keyPressEvent(self, event):
@@ -1411,20 +1414,20 @@ class HotkeyCapture(QPushButton):
         if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Shift, Qt.Key.Key_Control,
                            Qt.Key.Key_Alt, Qt.Key.Key_Meta):
             self._set_capturing(False)
-            self.setText(key_display(self._value))
+            bind(self, key_display(self._value))
             return
         name = qt_key_to_name(event)
         if name:
             self._value = name
             self._set_capturing(False)
-            self.setText(key_display(name))
+            bind(self, key_display(name))
         else:
             super().keyPressEvent(event)
 
     def focusOutEvent(self, event):
         if self._capturing:
             self._set_capturing(False)
-            self.setText(key_display(self._value))
+            bind(self, key_display(self._value))
         super().focusOutEvent(event)
 
 
@@ -2066,7 +2069,7 @@ class TitleBar(QWidget):
         layout.addWidget(self.logo)
 
         self.round_eq = RoundEqualizer(5)
-        self.round_eq.setToolTip("Эквалайзер")
+        bind(self.round_eq, tr("Эквалайзер"), 'setToolTip')
         layout.addWidget(self.round_eq)
 
         text_column = QVBoxLayout()
@@ -2087,17 +2090,17 @@ class TitleBar(QWidget):
         layout.addStretch(1)
 
         self.btn_settings = IconButton("gear", 30, object_name="IconBtn")
-        self.btn_settings.setToolTip("Настройки")
+        bind(self.btn_settings, tr("Настройки"), 'setToolTip')
         self.btn_mini = IconButton("mini", 30, object_name="IconBtn")
-        self.btn_mini.setToolTip("Мини-режим")
+        bind(self.btn_mini, tr("Мини-режим"), 'setToolTip')
         layout.addWidget(self.btn_settings)
 
         self.btn_min = IconButton("minimize", 30, object_name="WinBtn")
-        self.btn_min.setToolTip("Свернуть")
+        bind(self.btn_min, tr("Свернуть"), 'setToolTip')
         self.btn_max = IconButton("maximize", 30, object_name="WinBtn")
-        self.btn_max.setToolTip("Развернуть")
+        bind(self.btn_max, tr("Развернуть"), 'setToolTip')
         self.btn_close = IconButton("close", 30, object_name="CloseBtn")
-        self.btn_close.setToolTip("Закрыть")
+        bind(self.btn_close, tr("Закрыть"), 'setToolTip')
         layout.addWidget(self.btn_min)
         layout.addWidget(self.btn_max)
         layout.addWidget(self.btn_close)
@@ -2314,7 +2317,7 @@ class KeyokoDialog(QDialog):
         self.btn_close.setFixedSize(28, 28)
         self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_close.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_close.setToolTip("Закрыть")
+        bind(self.btn_close, tr("Закрыть"), 'setToolTip')
         self.btn_close.clicked.connect(self.reject)
         header_layout.addWidget(self.btn_close)
 
@@ -2343,7 +2346,7 @@ class KeyokoDialog(QDialog):
         if kind == "input":
             self._input = QLineEdit(self._card)
             self._input.setObjectName("DialogInput")
-            self._input.setPlaceholderText(placeholder or "Введите текст…")
+            bind(self._input, placeholder or tr("Введите текст…"), 'setPlaceholderText')
             if initial_text:
                 self._input.setText(initial_text)
             self._input.setMinimumWidth(260)
@@ -2360,14 +2363,14 @@ class KeyokoDialog(QDialog):
 
         self._cancel_btn = None
         if kind in ("input", "confirm"):
-            self._cancel_btn = QPushButton(cancel_text or "Отмена", self._card)
+            self._cancel_btn = bind(QPushButton(self._card), tr(cancel_text or "Отмена"))
             self._cancel_btn.setObjectName("DialogSecondaryBtn")
             self._cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self._cancel_btn.setMinimumWidth(96)
             self._cancel_btn.clicked.connect(self.reject)
             btn_row.addWidget(self._cancel_btn)
 
-        self._ok_btn = QPushButton(confirm_text or "ОК", self._card)
+        self._ok_btn = bind(QPushButton(self._card), tr(confirm_text or "ОК"))
         self._ok_btn.setObjectName(
             "DialogDangerBtn" if destructive else "DialogPrimaryBtn")
         self._ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2556,8 +2559,8 @@ class KeyokoDialog(QDialog):
             kind="input",
             placeholder=placeholder,
             initial_text=initial_text,
-            confirm_text="ОК",
-            cancel_text="Отмена",
+            confirm_text=tr("ОК"),
+            cancel_text=tr("Отмена"),
         )
         ok = dlg.exec() == QDialog.DialogCode.Accepted
         return dlg.input_text(), ok
@@ -2597,8 +2600,8 @@ class ThemeCard(HoverMotion, QPushButton):
         self.setFixedHeight(92)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setAccessibleName(self.theme["label"] + ", " + self.theme["font"])
-        self.setToolTip(self.theme["hint"])
+        bind(self, tr("{}, {}", theme_label(self.theme), self.theme["font"]), 'setAccessibleName')
+        bind(self, theme_hint(self.theme), 'setToolTip')
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -2621,7 +2624,7 @@ class ThemeCard(HoverMotion, QPushButton):
             p.setPen(QPen(QColor(theme["accent_text"]), 2))
             p.drawLine(x-4, 19, x-1, 22)
             p.drawLine(x-1, 22, x+4, 16)
-        for i, value in enumerate((theme["label"], theme["font"])):
+        for i, value in enumerate((theme_label(theme), theme["font"])):
             font = QFont(theme["font"])
             font.setPixelSize(14 if not i else 12)
             font.setBold(not i)
@@ -2640,6 +2643,105 @@ class ThemeCard(HoverMotion, QPushButton):
         p.end()
 
 
+class LanguageChoice(HoverMotion, QPushButton):
+    """Keyboard-accessible buttons shared by onboarding and Settings."""
+
+    def __init__(self, code, compact=False):
+        super().__init__(code.upper() if compact else
+                         {"ru": "RU (Русский)", "en": "EN (English)"}[code])
+        self.setObjectName("LanguageChoice")
+        self.setCheckable(compact)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAutoDefault(False)
+        self.setAccessibleName({"ru": "Русский", "en": "English"}[code])
+        width, height = (56, 34) if compact else (206, 78)
+        self.setMinimumSize(width, height)
+        self.compact = compact
+
+    def paintEvent(self, event):
+        theme = current_theme()
+        active = self.isChecked() or self.isDown()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        radius = 10 if self.compact else 18
+        p.setBrush(QColor(theme["accent"]) if active else
+                   translucent(theme["accent"], 25 + self.hover * 49))
+        p.setPen(QPen(translucent(theme["accent"], 255 if self.hasFocus()
+                                  else 70 + 160 * self.hover), 2 if self.hasFocus() else 1))
+        p.drawRoundedRect(r, radius, radius)
+        font = QFont(theme["font"])
+        font.setPixelSize(14 if self.compact else 20)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QColor(theme["accent_text"] if active else theme["text"]))
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.text())
+        p.end()
+
+
+class LanguageDialog(QDialog):
+    def __init__(self):
+        super().__init__()
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setWindowTitle("Выберите язык / Choose your language")
+        self.setModal(True)
+        self.setFixedWidth(572)
+        theme = current_theme()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(34, 30, 34, 36)
+        layout.setSpacing(18)
+        for text, size, color in ((APP_NAME, 15, theme["accent"]),
+                                  (self.windowTitle(), 21, theme["text"])):
+            label = QLabel(text)
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            label.setStyleSheet(f"background: transparent; color: {color}; "
+                                f"font: bold {size}px '{theme['font']}';")
+            layout.addWidget(label)
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        self.buttons = {}
+        for code in ("ru", "en"):
+            button = LanguageChoice(code)
+            self.buttons[code] = button
+            button.clicked.connect(lambda _, lang=code: self.choose(lang))
+            row.addWidget(button)
+        layout.addLayout(row)
+        self.adjustSize()
+        area = self.screen().availableGeometry()
+        self.move(area.center() - self.rect().center())
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        theme = current_theme()
+        path = QPainterPath()
+        path.addRoundedRect(rect, 24, 24)
+        p.setClipPath(path)
+        p.setOpacity(.90)
+        atmosphere(p, rect, theme)
+        p.setClipping(False)
+        p.setPen(QPen(translucent(theme["accent"], 135), 1.5))
+        p.drawPath(path)
+        p.end()
+
+    def choose(self, code):
+        if not get_config().save_language(code):
+            # A damaged or read-only library should still be usable.
+            activate_language(code)
+            KeyokoDialog.show_message(
+                self, tr("Ошибка сохранения"),
+                tr("Не удалось сохранить язык. Проверьте права на запись."), kind="error")
+        self.accept()
+
+
+def choose_initial_language():
+    if get_config().data.get("language") in ("ru", "en"):
+        return True
+    return LanguageDialog().exec() == QDialog.DialogCode.Accepted
+
+
 class SettingsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2650,7 +2752,7 @@ class SettingsDialog(QDialog):
                 get_config().save()
 
         self.setObjectName("SettingsDialog")
-        self.setWindowTitle("Настройки")
+        bind(self, tr("Настройки"), 'setWindowTitle')
         self.setModal(True)
         self.resize(848, min(780, self.screen().availableGeometry().height()-64))
         self.setMinimumSize(680, 530)
@@ -2732,13 +2834,33 @@ class SettingsDialog(QDialog):
                     parent.apply_proxy_settings()
         super().reject()
 
+    def _choose_language(self, code):
+        if code != language() and not get_config().save_language(code, self._original_appearance):
+            KeyokoDialog.show_message(self, tr("Ошибка сохранения"),
+                                      tr("Не удалось сохранить язык. Проверьте права на запись."),
+                                      kind="error")
+        self._refresh_language()
+
+    def _refresh_language(self):
+        for code, button in self.language_buttons.items():
+            button.setChecked(language() == code)
+        blocked = self.font_combo.blockSignals(True)
+        try:
+            self.font_combo.setItemText(0, tr("Авто · ") + THEMES[self._theme_key]["font"])
+            for index in range(1, self.font_combo.count()):
+                self.font_combo.setItemText(index, font_label(self.font_combo.itemData(index)))
+        finally:
+            self.font_combo.blockSignals(blocked)
+        for card in self.theme_cards.values():
+            card.update()
+
     def _section(self, title):
         frame = QFrame()
         frame.setObjectName("Glass")
         layout = QVBoxLayout(frame)
         layout.setContentsMargins(16, 14, 16, 16)
         layout.setSpacing(10)
-        label = QLabel(title)
+        label = bind(QLabel(), title)
         label.setObjectName("H2")
         layout.addWidget(label)
         return frame, layout
@@ -2749,11 +2871,11 @@ class SettingsDialog(QDialog):
         outer.setSpacing(12)
 
         header = QHBoxLayout()
-        title = QLabel("Настройки")
+        title = bind(QLabel(), tr("Настройки"))
         title.setObjectName("H1")
         header.addWidget(title)
         header.addStretch(1)
-        hint = QLabel("Выбор темы меняет шрифт. Отмена вернёт прежний вид.")
+        hint = bind(QLabel(), tr("Выбор темы меняет шрифт. Отмена вернёт прежний вид."))
         hint.setObjectName("Tiny")
         header.addWidget(hint)
         outer.addLayout(header)
@@ -2769,7 +2891,24 @@ class SettingsDialog(QDialog):
         column.setContentsMargins(0, 0, 6, 0)
         column.setSpacing(12)
 
-        themes, theme_layout = self._section("Темы")
+        language_panel = QFrame()
+        language_panel.setObjectName("Glass")
+        language_row = QHBoxLayout(language_panel)
+        language_row.setContentsMargins(16, 10, 16, 10)
+        caption = QLabel("Язык / Language")
+        caption.setObjectName("H2")
+        language_row.addWidget(caption)
+        language_row.addStretch()
+        self.language_buttons = {}
+        for code in ("ru", "en"):
+            button = LanguageChoice(code, compact=True)
+            button.setChecked(code == language())
+            button.clicked.connect(lambda _, lang=code: self._choose_language(lang))
+            self.language_buttons[code] = button
+            language_row.addWidget(button)
+        column.addWidget(language_panel)
+
+        themes, theme_layout = self._section(tr("Темы"))
         grid = QGridLayout()
         grid.setSpacing(10)
         self.theme_cards = {}
@@ -2783,15 +2922,15 @@ class SettingsDialog(QDialog):
         column.addWidget(themes)
 
         # --- Внешний вид ---
-        appearance, app_layout = self._section("Внешний вид")
+        appearance, app_layout = self._section(tr("Внешний вид"))
 
         font_row = QHBoxLayout()
         font_row.setSpacing(10)
-        font_caption = QLabel("Шрифт интерфейса")
+        font_caption = bind(QLabel(), tr("Шрифт интерфейса"))
         font_caption.setObjectName("Muted")
         font_caption.setFixedWidth(184)
         self.font_combo = MenuCombo()
-        self.font_combo.addItem("Авто · " + THEMES[self._theme_key]["font"], "auto")
+        self.font_combo.addItem(tr("Авто · ") + THEMES[self._theme_key]["font"], "auto")
         self.font_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         families = init_app_fonts()
         for family in families:
@@ -2809,7 +2948,7 @@ class SettingsDialog(QDialog):
 
         size_row = QHBoxLayout()
         size_row.setSpacing(10)
-        size_label = QLabel("Размер шрифта")
+        size_label = bind(QLabel(), tr("Размер шрифта"))
         size_label.setObjectName("Muted")
         size_label.setFixedWidth(184)
         self.size_spin = QSpinBox()
@@ -2824,10 +2963,10 @@ class SettingsDialog(QDialog):
 
         opacity_row = QHBoxLayout()
         opacity_row.setSpacing(10)
-        opacity_label = QLabel("Плотность панелей")
+        opacity_label = bind(QLabel(), tr("Плотность панелей"))
         opacity_label.setObjectName("Muted")
         opacity_label.setFixedWidth(184)
-        opacity_label.setToolTip("Управляет плотностью подложек и панелей поверх обоев")
+        bind(opacity_label, tr("Управляет плотностью подложек и панелей поверх обоев"), 'setToolTip')
         self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
         self.opacity_slider.setRange(0, 100)
         self.opacity_slider.setValue(int(get_config().data.get("opacity", 100)))
@@ -2841,7 +2980,7 @@ class SettingsDialog(QDialog):
 
         dim_row = QHBoxLayout()
         dim_row.setSpacing(10)
-        dim_label = QLabel("Затемнение обоев")
+        dim_label = bind(QLabel(), tr("Затемнение обоев"))
         dim_label.setObjectName("Muted")
         dim_label.setFixedWidth(184)
         self.dim_slider = QSlider(Qt.Orientation.Horizontal)
@@ -2858,16 +2997,16 @@ class SettingsDialog(QDialog):
 
         borders_row = QHBoxLayout()
         borders_row.setSpacing(8)
-        borders_caption = QLabel("Рамки панелей")
+        borders_caption = bind(QLabel(), tr("Рамки панелей"))
         borders_caption.setObjectName("Muted")
         borders_caption.setFixedWidth(184)
-        borders_caption.setToolTip("Тонкие полупрозрачные рамки вокруг панелей, обложки и кнопок")
-        self.btn_borders_on = QPushButton("Показывать")
+        bind(borders_caption, tr("Тонкие полупрозрачные рамки вокруг панелей, обложки и кнопок"), 'setToolTip')
+        self.btn_borders_on = bind(QPushButton(), tr("Показывать"))
         self.btn_borders_on.setObjectName("Source")
         self.btn_borders_on.setCheckable(True)
         self.btn_borders_on.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_borders_on.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_borders_off = QPushButton("Убрать")
+        self.btn_borders_off = bind(QPushButton(), tr("Убрать"))
         self.btn_borders_off.setObjectName("Source")
         self.btn_borders_off.setCheckable(True)
         self.btn_borders_off.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2879,14 +3018,14 @@ class SettingsDialog(QDialog):
         borders_row.addWidget(self.btn_borders_off)
         borders_row.addStretch(1)
         app_layout.addLayout(borders_row)
-        self.custom_sliders = QCheckBox("Кастомные ползунки (черепа)")
+        self.custom_sliders = bind(QCheckBox(), tr("Кастомные ползунки (черепа)"))
         self.custom_sliders.setCursor(Qt.CursorShape.PointingHandCursor)
         self.custom_sliders.setChecked(bool(get_config().data.get("custom_sliders", True)))
         self.custom_sliders.toggled.connect(self._preview_settings)
         app_layout.addWidget(self.custom_sliders)
         self._sync_borders_buttons()
 
-        self.preview = QLabel("Keyoko Music    ·    Любимые треки    01:24 / 03:45")
+        self.preview = bind(QLabel(), tr("Keyoko Music    ·    Любимые треки    01:24 / 03:45"))
         self.preview.setWordWrap(True)
         self.preview.setObjectName("SubGlass")
         self.preview.setMargin(0)
@@ -2899,12 +3038,12 @@ class SettingsDialog(QDialog):
         column.addWidget(appearance)
 
         # --- Цвет и прозрачность ---
-        look, look_layout = self._section("Цвет и прозрачность")
+        look, look_layout = self._section(tr("Цвет и прозрачность"))
 
         current_theme_key = self._theme_key
         accent_row = QHBoxLayout()
         accent_row.setSpacing(8)
-        accent_caption = QLabel("Акцентный цвет")
+        accent_caption = bind(QLabel(), tr("Акцентный цвет"))
         accent_caption.setObjectName("Muted")
         accent_caption.setFixedWidth(184)
         accent_row.addWidget(accent_caption)
@@ -2917,7 +3056,7 @@ class SettingsDialog(QDialog):
             dot.setCheckable(True)
             dot.setCursor(Qt.CursorShape.PointingHandCursor)
             dot.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            dot.setToolTip(tooltip)
+            bind(dot, tr(tooltip), 'setToolTip')
             dot.setProperty("accent_fill", color or "")
             fill = color or THEMES.get(current_theme_key, THEMES["gothic"])["accent"]
             self._style_accent_dot(dot, fill, current_theme_key)
@@ -2930,16 +3069,16 @@ class SettingsDialog(QDialog):
 
         tint_row = QHBoxLayout()
         tint_row.setSpacing(10)
-        tint_caption = QLabel("Базовый цвет панелей")
+        tint_caption = bind(QLabel(), tr("Базовый цвет панелей"))
         tint_caption.setObjectName("Muted")
         tint_caption.setFixedWidth(184)
         self.btn_tint = QPushButton()
         self.btn_tint.setMinimumWidth(150)
         self.btn_tint.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_tint.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_tint.setToolTip("Свой базовый цвет фона и стеклянных панелей")
+        bind(self.btn_tint, tr("Свой базовый цвет фона и стеклянных панелей"), 'setToolTip')
         self.btn_tint.clicked.connect(self.pick_panel_color)
-        self.btn_tint_reset = QPushButton("Как в теме")
+        self.btn_tint_reset = bind(QPushButton(), tr("Как в теме"))
         self.btn_tint_reset.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_tint_reset.clicked.connect(self.reset_panel_color)
         tint_row.addWidget(tint_caption)
@@ -2951,15 +3090,14 @@ class SettingsDialog(QDialog):
 
         panel_row = QHBoxLayout()
         panel_row.setSpacing(10)
-        panel_label = QLabel("Прозрачность панелей")
+        panel_label = bind(QLabel(), tr("Прозрачность панелей"))
         panel_label.setObjectName("Muted")
         panel_label.setFixedWidth(184)
-        panel_label.setToolTip("Чем выше значение, тем заметнее обои; тёмная подложка "
-                              "сохраняется для читаемости")
+        bind(panel_label, tr("Чем выше значение, тем заметнее обои; тёмная подложка сохраняется для читаемости"), 'setToolTip')
         self.panel_slider = QSlider(Qt.Orientation.Horizontal)
         self.panel_slider.setRange(0, 100)
         self.panel_slider.setValue(int(get_config().data.get("panel_transparency", 0)))
-        self.panel_slider.setToolTip("0% — плотные панели, 100% — максимальная стеклянность")
+        bind(self.panel_slider, tr("0% — плотные панели, 100% — максимальная стеклянность"), 'setToolTip')
         self.panel_value = QLabel(f"{self.panel_slider.value()}%")
         self.panel_value.setObjectName("Tiny")
         self.panel_value.setFixedWidth(44)
@@ -2968,8 +3106,7 @@ class SettingsDialog(QDialog):
         panel_row.addWidget(self.panel_value)
         look_layout.addLayout(panel_row)
 
-        panel_hint = QLabel("100% — полностью прозрачные панели без прямоугольных подложек; "
-                            "0% — плотная подложка.")
+        panel_hint = bind(QLabel(), tr("100% — полностью прозрачные панели без прямоугольных подложек; 0% — плотная подложка."))
         panel_hint.setObjectName("Tiny")
         panel_hint.setWordWrap(True)
         look_layout.addWidget(panel_hint)
@@ -2977,82 +3114,74 @@ class SettingsDialog(QDialog):
         column.addWidget(look)
 
         # --- Фон ---
-        background, bg_layout = self._section("Фон окна")
-        self.bg_label = QLabel(self._bg_display())
+        background, bg_layout = self._section(tr("Фон окна"))
+        self.bg_label = bind(QLabel(), self._bg_display())
         self.bg_label.setObjectName("Muted")
         self.bg_label.setWordWrap(True)
         bg_layout.addWidget(self.bg_label)
 
         bg_buttons = QHBoxLayout()
         bg_buttons.setSpacing(8)
-        btn_pick = QPushButton("Выбрать видео или картинку")
+        btn_pick = bind(QPushButton(), tr("Выбрать видео или картинку"))
         btn_pick.clicked.connect(self.pick_background)
-        btn_clear = QPushButton("Убрать фон")
+        btn_clear = bind(QPushButton(), tr("Убрать фон"))
         btn_clear.clicked.connect(self.clear_background)
         bg_buttons.addWidget(btn_pick)
         bg_buttons.addWidget(btn_clear)
         bg_buttons.addStretch(1)
         bg_layout.addLayout(bg_buttons)
 
-        formats = QLabel("Видео: mp4, mkv, webm, gif · Картинки: jpg, png, webp. "
-                         "Видео играет без звука и зациклено на весь фон окна.")
+        formats = bind(QLabel(), tr("Видео: mp4, mkv, webm, gif · Картинки: jpg, png, webp. Видео играет без звука и зациклено на весь фон окна."))
         formats.setObjectName("Tiny")
         formats.setWordWrap(True)
         bg_layout.addWidget(formats)
         column.addWidget(background)
 
         # --- Сеть / Подключение ---
-        network, network_layout = self._section("Сеть / Подключение")
+        network, network_layout = self._section(tr("Сеть / Подключение"))
         proxy_row = QHBoxLayout()
         proxy_row.setSpacing(10)
-        proxy_caption = QLabel("Прокси-сервер")
+        proxy_caption = bind(QLabel(), tr("Прокси-сервер"))
         proxy_caption.setObjectName("Muted")
         proxy_caption.setFixedWidth(184)
         self.proxy_input = QLineEdit()
-        self.proxy_input.setPlaceholderText("http://127.0.0.1:10808 или socks5://127.0.0.1:1080")
+        bind(self.proxy_input, tr("http://127.0.0.1:10808 или socks5://127.0.0.1:1080"), 'setPlaceholderText')
         self.proxy_input.setText(get_config().data.get("proxy") or "")
         self.proxy_input.setClearButtonEnabled(True)
-        self.proxy_input.setToolTip("Необязательно. Пустое поле — работать без прокси.")
+        bind(self.proxy_input, tr("Необязательно. Пустое поле — работать без прокси."), 'setToolTip')
         proxy_row.addWidget(proxy_caption)
         proxy_row.addWidget(self.proxy_input, 1)
         network_layout.addLayout(proxy_row)
 
-        proxy_hint = QLabel("Необязательно. Прокси используется для загрузки обложек "
-                            "и для VLC (--http-proxy / --socks). При сохранении "
-                            "VLC-подключение пересоздаётся, текущий трек продолжится по возможности.")
+        proxy_hint = bind(QLabel(), tr("Необязательно. Прокси используется для загрузки обложек и для VLC (--http-proxy / --socks). При сохранении VLC-подключение пересоздаётся, текущий трек продолжится по возможности."))
         proxy_hint.setObjectName("Tiny")
         proxy_hint.setWordWrap(True)
         network_layout.addWidget(proxy_hint)
 
         vk_row = QHBoxLayout()
         vk_row.setSpacing(10)
-        vk_caption = QLabel("VK токен / cookie")
+        vk_caption = bind(QLabel(), tr("VK токен / cookie"))
         vk_caption.setObjectName("Muted")
         vk_caption.setFixedWidth(184)
         self.vk_token_input = QLineEdit()
-        self.vk_token_input.setPlaceholderText("Токен VK API или remixsid=... (необязательно)")
+        bind(self.vk_token_input, tr("Токен VK API или remixsid=... (необязательно)"), 'setPlaceholderText')
         self.vk_token_input.setText(get_config().data.get("vk_token") or "")
         self.vk_token_input.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
         self.vk_token_input.setClearButtonEnabled(True)
-        self.vk_token_input.setToolTip(
-            "Если не заполнено — плеер сам попробует взять cookies vk.ru из браузера или vk_cookies.txt")
+        bind(self.vk_token_input, tr("Если не заполнено — плеер сам попробует взять cookies vk.ru из браузера или vk_cookies.txt"), 'setToolTip')
         vk_row.addWidget(vk_caption)
         vk_row.addWidget(self.vk_token_input, 1)
         network_layout.addLayout(vk_row)
 
-        vk_hint = QLabel("Для музыки с vk.ru/audio: можно просто войти на vk.ru в браузере "
-                         "(Firefox/Chrome/Edge), положить vk_cookies.txt в папку с плеером "
-                         "или вставить сюда VK-токен / cookie remixsid=...")
+        vk_hint = bind(QLabel(), tr("Для музыки с vk.ru/audio: можно просто войти на vk.ru в браузере (Firefox/Chrome/Edge), положить vk_cookies.txt в папку с плеером или вставить сюда VK-токен / cookie remixsid=..."))
         vk_hint.setObjectName("Tiny")
         vk_hint.setWordWrap(True)
         network_layout.addWidget(vk_hint)
         column.addWidget(network)
 
         # --- Треки со звёздочкой ---
-        likes, likes_layout = self._section("Треки со звёздочкой")
-        likes_hint = QLabel(
-            "Звезда автоматически сохраняет трек. Выберите отдельную папку для копий. "
-            "Новый путь применяется после сохранения настроек. Старые файлы останутся на месте.")
+        likes, likes_layout = self._section(tr("Треки со звёздочкой"))
+        likes_hint = bind(QLabel(), tr("Звезда автоматически сохраняет трек. Выберите отдельную папку для копий. Новый путь применяется после сохранения настроек. Старые файлы останутся на месте."))
         likes_hint.setObjectName("Tiny")
         likes_hint.setWordWrap(True)
         likes_layout.addWidget(likes_hint)
@@ -3061,20 +3190,20 @@ class SettingsDialog(QDialog):
         self.download_folder = QLineEdit(downloads_dir())
         self.download_folder.setReadOnly(True)
         folder_row.addWidget(self.download_folder, 1)
-        choose_folder = QPushButton("Выбрать папку")
+        choose_folder = bind(QPushButton(), tr("Выбрать папку"))
         choose_folder.clicked.connect(self._choose_downloads_folder)
         folder_row.addWidget(choose_folder)
         likes_layout.addLayout(folder_row)
 
         likes_actions = QHBoxLayout()
         likes_actions.setSpacing(8)
-        self.btn_download_likes = QPushButton("Скачать треки")
+        self.btn_download_likes = bind(QPushButton(), tr("Скачать треки"))
         self.btn_download_likes.setObjectName("Accent")
         self.btn_download_likes.clicked.connect(self._start_likes_download)
-        self.btn_stop_likes = QPushButton("Остановить")
+        self.btn_stop_likes = bind(QPushButton(), tr("Остановить"))
         self.btn_stop_likes.setEnabled(False)
         self.btn_stop_likes.clicked.connect(self._stop_likes_download)
-        self.btn_open_likes = QPushButton("Открыть папку")
+        self.btn_open_likes = bind(QPushButton(), tr("Открыть папку"))
         self.btn_open_likes.clicked.connect(self._open_downloads_folder)
         likes_actions.addWidget(self.btn_download_likes)
         likes_actions.addWidget(self.btn_stop_likes)
@@ -3088,8 +3217,7 @@ class SettingsDialog(QDialog):
         self.likes_progress.setTextVisible(False)
         likes_layout.addWidget(self.likes_progress)
 
-        self.likes_status = QLabel(
-            f"{len(starred_tracks())} со звёздочкой")
+        self.likes_status = bind(QLabel(), tr("{} со звёздочкой", len(starred_tracks())))
         self.likes_status.setObjectName("Tiny")
         self.likes_status.setWordWrap(True)
         self.likes_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -3097,10 +3225,8 @@ class SettingsDialog(QDialog):
         column.addWidget(likes)
 
         # --- Горячие клавиши ---
-        hotkeys, hk_layout = self._section("Горячие клавиши")
-        note = QLabel("Пауза и громкость работают только когда окно плеера активно. "
-                      "Переключение треков (вперёд/назад) работает всегда, даже если "
-                      "плеер свёрнут. Нажмите на кнопку и введите новую клавишу.")
+        hotkeys, hk_layout = self._section(tr("Горячие клавиши"))
+        note = bind(QLabel(), tr("Пауза и громкость работают только когда окно плеера активно. Переключение треков (вперёд/назад) работает всегда, даже если плеер свёрнут. Нажмите на кнопку и введите новую клавишу."))
         note.setObjectName("Tiny")
         note.setWordWrap(True)
         hk_layout.addWidget(note)
@@ -3110,7 +3236,7 @@ class SettingsDialog(QDialog):
         grid.setVerticalSpacing(8)
         self.hk_captures = {}
         for row, (key, label_text) in enumerate(HOTKEY_TITLES):
-            label = QLabel(label_text)
+            label = bind(QLabel(), tr(label_text))
             label.setObjectName("Muted")
             capture = HotkeyCapture(get_config().data["hotkeys"].get(key, DEFAULT_HOTKEYS[key]))
             self.hk_captures[key] = capture
@@ -3120,29 +3246,20 @@ class SettingsDialog(QDialog):
         hk_layout.addLayout(grid)
 
         reset_row = QHBoxLayout()
-        btn_reset = QPushButton("Сбросить по умолчанию")
+        btn_reset = bind(QPushButton(), tr("Сбросить по умолчанию"))
         btn_reset.clicked.connect(self.reset_hotkeys)
         reset_row.addWidget(btn_reset)
         reset_row.addStretch(1)
         hk_layout.addLayout(reset_row)
         column.addWidget(hotkeys)
 
-        credits, credits_layout = self._section("Создатели:")
-        credits_layout.addWidget(QLabel(
-            "Автор и создатель проекта: Keyoko\n"
-            "Арт и иконка: Varya"
-        ))
+        credits, credits_layout = self._section(tr("Создатели:"))
+        credits_layout.addWidget(bind(QLabel(), tr("Автор и создатель проекта: Keyoko\nАрт и иконка: Varya")))
         credits_layout.addSpacing(6)
-        models_title = QLabel("ИИ-модели:")
+        models_title = bind(QLabel(), tr("ИИ-модели:"))
         models_title.setObjectName("H2")
         credits_layout.addWidget(models_title)
-        credits_layout.addWidget(QLabel(
-            "GPT-6.3 Astra\n"
-            "z-ai/glm-5.3 & DeepSeek-V4.1-Flash-1214\n"
-            "DeepSeek-V4-Pro-0813 & DeepSeek-V4.1-Flash-1214\n"
-            "Gemini (главный помощник Keyoko)\n"
-            "Qwen 3.7 Plus"
-        ))
+        credits_layout.addWidget(bind(QLabel(), tr("GPT-6.3 Astra\nz-ai/glm-5.3 & DeepSeek-V4.1-Flash-1214\nDeepSeek-V4-Pro-0813 & DeepSeek-V4.1-Flash-1214\nGemini (главный помощник Keyoko)\nQwen 3.7 Plus")))
         column.addWidget(credits)
 
         column.addStretch(1)
@@ -3151,9 +3268,9 @@ class SettingsDialog(QDialog):
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         buttons.addStretch(1)
-        btn_cancel = QPushButton("Отмена")
+        btn_cancel = bind(QPushButton(), tr("Отмена"))
         btn_cancel.clicked.connect(self.reject)
-        btn_save = QPushButton("Сохранить")
+        btn_save = bind(QPushButton(), tr("Сохранить"))
         btn_save.setObjectName("Accent")
         btn_save.clicked.connect(self.save_and_close)
         btn_save.setMinimumWidth(130)
@@ -3163,8 +3280,8 @@ class SettingsDialog(QDialog):
 
     def _bg_display(self):
         if self._bg_path and os.path.exists(self._bg_path):
-            return f"Текущий фон: {os.path.basename(self._bg_path)}"
-        return "Фон не выбран — используется градиент по умолчанию."
+            return tr("Текущий фон: {}", os.path.basename(self._bg_path))
+        return tr("Фон не выбран — используется градиент по умолчанию.")
 
     def _update_preview(self, _text=None):
         family = self.font_combo.currentData() or DEFAULT_FONT
@@ -3193,7 +3310,7 @@ class SettingsDialog(QDialog):
         for name, card in self.theme_cards.items():
             card.setChecked(key == name)
         self.font_combo.blockSignals(True)
-        self.font_combo.setItemText(0, "Авто · " + THEMES[key]["font"])
+        self.font_combo.setItemText(0, tr("Авто · ") + THEMES[key]["font"])
         self.font_combo.setCurrentIndex(0)
         self.font_combo.blockSignals(False)
         self._update_preview()
@@ -3221,12 +3338,12 @@ class SettingsDialog(QDialog):
         tint = getattr(self, "_panel_tint", None)
         if tint:
             color = QColor(tint)
-            self.btn_tint.setText(tint.upper())
+            bind(self.btn_tint, tint.upper())
             swatch = QPixmap(16, 16)
             swatch.fill(color)
             self.btn_tint.setIcon(QIcon(swatch))
         else:
-            self.btn_tint.setText("Как в теме")
+            bind(self.btn_tint, tr("Как в теме"))
             self.btn_tint.setIcon(QIcon())
 
     def pick_panel_color(self):
@@ -3239,7 +3356,7 @@ class SettingsDialog(QDialog):
             candidate = QColor(self._panel_tint)
             if candidate.isValid():
                 start = candidate
-        color = QColorDialog.getColor(start, self, "Базовый цвет фона и панелей")
+        color = QColorDialog.getColor(start, self, tr("Базовый цвет фона и панелей"))
         if color.isValid():
             self._panel_tint = color.name()
             self._update_tint_button()
@@ -3252,17 +3369,16 @@ class SettingsDialog(QDialog):
 
     def pick_background(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "Выберите видео или картинку", "",
-            "Медиа (*.mp4 *.mkv *.webm *.gif *.avi *.mov *.jpg *.jpeg *.png *.webp *.bmp);;"
-            "Все файлы (*)")
+            self, tr("Выберите видео или картинку"), "",
+            tr("Медиа (*.mp4 *.mkv *.webm *.gif *.avi *.mov *.jpg *.jpeg *.png *.webp *.bmp);;Все файлы (*)"))
         if path:
             self._bg_path = path
-            self.bg_label.setText(self._bg_display())
+            bind(self.bg_label, self._bg_display())
             self._preview_settings()
 
     def clear_background(self):
         self._bg_path = None
-        self.bg_label.setText(self._bg_display())
+        bind(self.bg_label, self._bg_display())
         self._preview_settings()
 
     def _start_likes_download(self):
@@ -3273,8 +3389,8 @@ class SettingsDialog(QDialog):
         if not tracks:
             KeyokoDialog.show_message(
                 self,
-                "Нет треков",
-                "Отметьте треки звёздочкой в поиске — потом их можно скачать отсюда.",
+                tr("Нет треков"),
+                tr("Отметьте треки звёздочкой в поиске — потом их можно скачать отсюда."),
                 kind="info",
             )
             return
@@ -3283,15 +3399,15 @@ class SettingsDialog(QDialog):
         except OSError as exc:
             KeyokoDialog.show_message(
                 self,
-                "Папка",
-                f"Не удалось создать папку для музыки:\n{exc}",
+                tr("Папка"),
+                tr("Не удалось создать папку для музыки:\n{}", exc),
                 kind="error",
             )
             return
         self.btn_download_likes.setEnabled(False)
         self.btn_stop_likes.setEnabled(True)
         self.likes_progress.setValue(0)
-        self.likes_status.setText(f"Скачиваю {len(tracks)} треков…")
+        bind(self.likes_status, tr("Скачиваю {} треков…", len(tracks)))
         self._watch_download(self.parent().queue_downloads(tracks, self.proxy_input.text().strip()))
 
     def _watch_download(self, thread):
@@ -3307,15 +3423,15 @@ class SettingsDialog(QDialog):
         if thread is not None and thread.isRunning():
             self.parent()._download_queue.clear()
             thread.requestInterruption()
-            self.likes_status.setText("Останавливаю…")
+            bind(self.likes_status, tr("Останавливаю…"))
             self.btn_stop_likes.setEnabled(False)
 
     def _on_likes_progress(self, done, total, title, percent):
         self.likes_progress.setValue(max(0, min(100, int(percent))))
-        self.likes_status.setText(f"{done} из {total} · {title or 'трек'}")
+        bind(self.likes_status, tr("{} из {} · {}", done, total, title or tr("трек")))
 
     def _on_likes_finished(self, ok, message):
-        self.likes_status.setText(message)
+        bind(self.likes_status, message)
         if ok:
             self.likes_progress.setValue(100)
         self.btn_download_likes.setEnabled(True)
@@ -3328,7 +3444,7 @@ class SettingsDialog(QDialog):
 
     def _choose_downloads_folder(self):
         path = QFileDialog.getExistingDirectory(
-            self, "Папка для скачанных треков", self.download_folder.text())
+            self, tr("Папка для скачанных треков"), self.download_folder.text())
         if path:
             self.download_folder.setText(os.path.normpath(path))
             self.btn_download_likes.setEnabled(
@@ -3340,7 +3456,7 @@ class SettingsDialog(QDialog):
             os.makedirs(folder, exist_ok=True)
             os.startfile(folder)
         except OSError as exc:
-            KeyokoDialog.show_message(self, "Папка", str(exc), kind="error")
+            KeyokoDialog.show_message(self, tr("Папка"), str(exc), kind="error")
 
     def reset_hotkeys(self):
         for key, capture in self.hk_captures.items():
@@ -3350,7 +3466,7 @@ class SettingsDialog(QDialog):
         folder = self.download_folder.text()
         old_folder = downloads_dir()
         if folder != old_folder and getattr(self.parent(), "_likes_thread", None):
-            KeyokoDialog.show_message(self, "Папка", "Сначала дождитесь окончания загрузки или остановите её.", kind="info")
+            KeyokoDialog.show_message(self, tr("Папка"), tr("Сначала дождитесь окончания загрузки или остановите её."), kind="info")
             return
         previous_proxy = str(getattr(self, "_original_proxy", "") or "").strip()
         get_config().data["background"] = self._bg_path
@@ -3380,10 +3496,10 @@ class SettingsDialog(QDialog):
                 get_config().data["downloads_dir"] = old_folder
             KeyokoDialog.show_message(
                 self,
-                "Ошибка сохранения",
-                f"Не удалось сохранить настройки:\n{getattr(get_config(), 'last_error', '')}",
+                tr("Ошибка сохранения"),
+                tr("Не удалось сохранить настройки:\n{}", getattr(get_config(), 'last_error', '')),
                 kind="error",
-                button_text="Понятно",
+                button_text=tr("Понятно"),
             )
             return
 
@@ -3508,6 +3624,6 @@ __all__ = [
     "BackdropVideo", "OverlayRoot", "SeekSlider", "SearchIndicator",
     "SearchDelegate", "TrackDelegate", "BaseListWidget", "SearchListWidget",
     "TrackListWidget", "HotkeyCapture", "WaveButton", "IconButton", "SpeakerIcon",
-    "TinkerBadge", "TitleBar", "KeyokoDialog", "SettingsDialog",
+    "LanguageDialog", "choose_initial_language", "TinkerBadge", "TitleBar", "KeyokoDialog", "SettingsDialog",
     "EqualizerBar", "RoundEqualizer",
 ]

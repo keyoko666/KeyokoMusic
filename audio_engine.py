@@ -1,4 +1,5 @@
 """LibVLC calls run serially on one thread. GUI reads immutable snapshots."""
+from locales import tr
 import logging
 import queue
 import time
@@ -12,7 +13,7 @@ log = logging.getLogger("keyoko.audio")
 def attach_media(instance, player, source, options=()):
     media = instance.media_new(source)
     if media is None:
-        raise RuntimeError("VLC не смог открыть источник")
+        raise RuntimeError(tr("VLC не смог открыть источник"))
     try:
         for option in options:
             media.add_option(option)
@@ -159,7 +160,7 @@ class AudioEngine(QThread):
                         if gen != self.generation:
                             continue
                         if player.play() == -1:
-                            raise RuntimeError("VLC отклонил аудиопоток")
+                            raise RuntimeError(tr("VLC отклонил аудиопоток"))
                         active = gen
                     elif active == gen and action != "poll":
                         getattr(player, action)(*args)
@@ -176,6 +177,6 @@ class AudioEngine(QThread):
                 except Exception:
                     active = -1
                     log.exception("VLC %s", action)
-                    self.failed.emit(gen, "Ошибка аудиодвижка VLC")
+                    self.failed.emit(gen, tr("Ошибка аудиодвижка VLC"))
         finally:
             dispose(player, instance)

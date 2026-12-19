@@ -10,6 +10,8 @@
 а при любой пересборке позиция скролла сохраняется и восстанавливается.
 """
 
+from locales import tr
+from translation_ui import bind
 from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel,
@@ -26,7 +28,7 @@ GRID_STEP = 216
 
 def _label(text, name, align=None):
     """QLabel с objectName (для QSS из styles.py)."""
-    w = QLabel(text)
+    w = bind(QLabel(), text)
     w.setObjectName(name)
     if align is not None:
         w.setAlignment(align)
@@ -37,12 +39,12 @@ def _button(text, name, tip=None):
     """QPushButton с objectName (для QSS из styles.py)."""
     if name == "RowAction":
         return RowButton(text, tip)
-    b = QPushButton(text)
+    b = bind(QPushButton(), text)
     b.setObjectName(name)
     b.setCursor(Qt.CursorShape.PointingHandCursor)
     b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     if tip:
-        b.setToolTip(tip)
+        bind(b, tip, 'setToolTip')
     return b
 
 
@@ -75,7 +77,7 @@ class TrackRow(SongCard):
         self.data = {
             "index": index,
             "id": str(track.get("id") or ""),
-            "title": track.get("title") or "Без названия",
+            "title": track.get("title") or tr("Без названия"),
             "url": url,
             "uploader": track.get("uploader", ""),
             "source": detect_url_source(url, track.get("source", "youtube")),
@@ -89,7 +91,7 @@ class TrackRow(SongCard):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         lay = self.build_row(owner._thumb_for_track(track))
 
-        self.btn_expand = _button("⤢", "RowAction", "Развернуть обложку на весь экран")
+        self.btn_expand = _button("⤢", "RowAction", tr("Развернуть обложку на весь экран"))
         self.btn_expand.setFixedSize(34, 34)
         self.btn_expand.clicked.connect(
             lambda: owner.on_library_expand(self.data))
@@ -100,7 +102,7 @@ class TrackRow(SongCard):
         self.btn_star.clicked.connect(lambda: owner.on_library_unstar(self.data))
         lay.addWidget(self.btn_star)
 
-        self.btn_delete = _button("✕", "RowAction", "Убрать только из плейлиста")
+        self.btn_delete = _button("✕", "RowAction", tr("Убрать только из плейлиста"))
         self.btn_delete.setFixedSize(30, 34)
         self.btn_delete.clicked.connect(lambda: owner.on_library_delete(self.data))
         lay.addWidget(self.btn_delete)
@@ -132,9 +134,9 @@ class PlaylistCoverCard(_ClickFrame):
         self.cover = Artwork(176, QPixmap(cover_path) if cover_path else None, name)
         lay.addWidget(self.cover)
         lay.addWidget(short_label(name, "TrackTitle"))
-        lay.addWidget(_label(f"Треков · {count}", "Tiny"))
+        lay.addWidget(_label(tr("Треков · {}", count), "Tiny"))
 
-        btn_cover = _button("Сменить обложку", "Source")
+        btn_cover = _button(tr("Сменить обложку"), "Source")
         btn_cover.clicked.connect(lambda: self.cover_change.emit(self._name))
         lay.addWidget(btn_cover)
 
@@ -168,9 +170,9 @@ class LibraryContainer(QStackedWidget):
         page.setObjectName("LibraryPage")
 
         head = QHBoxLayout()
-        head.addWidget(_label("Библиотека", "H1"))
+        head.addWidget(_label(tr("Библиотека"), "H1"))
         head.addStretch(1)
-        btn_close = _button("Закрыть", "Source")
+        btn_close = _button(tr("Закрыть"), "Source")
         btn_close.clicked.connect(self.owner.close_library)
         head.addWidget(btn_close)
 
@@ -183,8 +185,8 @@ class LibraryContainer(QStackedWidget):
         hero_lay.addWidget(_label("★", "Star"))
         hero_text = QVBoxLayout()
         hero_text.setSpacing(0)
-        hero_text.addWidget(_label("Треки со звёздочкой", "H2"))
-        self.starred_count = _label("0 отмеченных треков", "Tiny")
+        hero_text.addWidget(_label(tr("Треки со звёздочкой"), "H2"))
+        self.starred_count = _label(tr("0 отмеченных треков"), "Tiny")
         hero_text.addWidget(self.starred_count)
         hero_lay.addLayout(hero_text, 1)
 
@@ -229,13 +231,13 @@ class LibraryContainer(QStackedWidget):
         page.setObjectName("TracksPage")
 
         head = QHBoxLayout()
-        self.btn_back = _button("← Назад в Библиотеку", "Source")
+        self.btn_back = _button(tr("← Назад в Библиотеку"), "Source")
         self.btn_back.clicked.connect(self.show_overview)
         head.addWidget(self.btn_back)
-        self.tracks_title = _label("Треки со звёздочкой", "H1")
+        self.tracks_title = _label(tr("Треки со звёздочкой"), "H1")
         head.addWidget(self.tracks_title)
         head.addStretch(1)
-        self.btn_close_tracks = _button("Закрыть", "Source")
+        self.btn_close_tracks = _button(tr("Закрыть"), "Source")
         self.btn_close_tracks.clicked.connect(self.owner.close_library)
         head.addWidget(self.btn_close_tracks)
 
@@ -243,7 +245,7 @@ class LibraryContainer(QStackedWidget):
 
         self.tracks_filter = QLineEdit()
         self.tracks_filter.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.tracks_filter.setPlaceholderText("Поиск / фильтр по списку…")
+        bind(self.tracks_filter, tr("Поиск / фильтр по списку…"), 'setPlaceholderText')
         self.tracks_filter.setClearButtonEnabled(True)
         self.tracks_filter.textChanged.connect(self._apply_filter)
 
@@ -292,7 +294,7 @@ class LibraryContainer(QStackedWidget):
                 widget.deleteLater()
 
         cfg = get_config()
-        self.starred_count.setText(f"{len(starred_tracks())} отмеченных треков")
+        bind(self.starred_count, tr("{} отмеченных треков", len(starred_tracks())))
         covers = cfg.data.setdefault("playlist_covers", {})
         names = list((cfg.data.get("playlists") or {}).keys())
         width = max(0, self.width())
@@ -331,15 +333,15 @@ class LibraryContainer(QStackedWidget):
         mode = self._tracks_mode
         if mode == "starred":
             tracks = starred_tracks()
-            title = "Треки со звёздочкой"
-            subtitle = f"{len(tracks)} отмеченных треков"
+            title = tr("Треки со звёздочкой")
+            subtitle = tr("{} отмеченных треков", len(tracks))
         else:
             tracks = (cfg.data.get("playlists") or {}).get(mode, []) or []
             title = mode
-            subtitle = f"Треков · {len(tracks)}"
+            subtitle = tr("Треков · {}", len(tracks))
         self._tracks_data = tracks
-        self.tracks_title.setText(title)
-        self.tracks_subtitle.setText(subtitle)
+        bind(self.tracks_title, title)
+        bind(self.tracks_subtitle, subtitle)
         bar = self.track_list.verticalScrollBar()
         saved_scroll = bar.value() if (keep_scroll and bar is not None) else 0
         self.track_list.clear()

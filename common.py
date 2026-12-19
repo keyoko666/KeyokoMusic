@@ -6,6 +6,7 @@
 Импортируется первым; не зависит от styles/workers/widgets и главного файла.
 """
 
+from locales import tr
 import ctypes
 import functools
 import inspect
@@ -194,7 +195,7 @@ def init_app_fonts():
 def font_label(family):
     for _filename, name, label in FONT_FILES:
         if name == family:
-            return f"{name} — {label}"
+            return tr("{} — {}", name, tr(label))
     return family
 
 
@@ -350,11 +351,11 @@ def _source_label(source):
     if source == "soundcloud":
         return "SoundCloud"
     if source == "vk":
-        return "VK Музыка"
+        return tr("VK Музыка")
     if source == "multi":
-        return "Все площадки"
+        return tr("Все площадки")
     if source == "local":
-        return "Локальный файл"
+        return tr("Локальный файл")
     return "YouTube"
 
 
@@ -364,7 +365,7 @@ def key_display(name):
         return "—"
     low = str(name).lower()
     if low in KEY_LABELS:
-        return KEY_LABELS[low]
+        return tr(KEY_LABELS[low])
     if len(low) == 1:
         return low.upper()
     return low.replace("_", " ").title()
