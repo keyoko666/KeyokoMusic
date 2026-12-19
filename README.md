@@ -3,7 +3,7 @@
   <h1>Keyoko Music 2.0</h1>
   <p>Плеер для Windows с поиском на YouTube, SoundCloud и VK · RU / EN</p>
   <p><a href="https://github.com/keyoko666/KeyokoMusic/releases"><b>Скачать Keyoko Music 2.0 для Windows x64</b></a></p>
-  <p>Для звука нужен <a href="https://www.videolan.org/vlc/download-windows.html">VLC Media Player 64-bit</a></p>
+  <p>Один EXE · Python и VLC уже внутри · One portable Windows app</p>
 </div>
 
 ## Интерфейс
@@ -18,11 +18,12 @@
 
 ## Быстрый запуск на Windows x64
 
-1. Установите [64-битный VLC Media Player](https://www.videolan.org/vlc/download-windows.html). Он нужен для воспроизведения звука.
-2. Скачайте [KeyokoMusic_v2.0.exe из Releases](https://github.com/keyoko666/KeyokoMusic/releases/download/v2.0.0/KeyokoMusic_v2.0.exe) и сохраните в отдельную папку, где можно создавать файлы.
-3. Запустите `KeyokoMusic_v2.0.exe`. Устанавливать Python для готовой сборки не нужно.
+1. Скачайте [KeyokoMusic_v2.0.exe](https://github.com/keyoko666/KeyokoMusic/releases/download/v2.0.0/KeyokoMusic_v2.0.exe) из **Releases → Assets** и сохраните в отдельную папку с правами на запись.
+2. Запустите EXE и выберите язык. Python, звуковой движок VLC и Deno уже входят в сборку. При запуске файлы распаковываются во временную папку, поэтому окно может появиться с небольшой задержкой.
 
-Найдите песню и поставьте ★. Плеер добавит её в «Библиотеку» и автоматически начнёт скачивание для прослушивания без сети.
+Для онлайн-поиска и потоковой музыки нужен интернет. Локальные файлы и сохранённые треки можно слушать без сети.
+
+**English** · Download the EXE from Releases, save it in a writable folder and launch it. Select **EN** on first run. Python, VLC and Deno are bundled.
 
 ## Язык интерфейса · Interface language
 
@@ -79,20 +80,23 @@ Choose **RU (Русский)** or **EN (English)** on first launch. To switch la
 
 ## Разработка
 
-Для запуска тестов в созданном окружении выполните `.\.venv\Scripts\python.exe -m unittest -v test_keyoko`. Для сборки однофайловой версии из корня проекта выполните следующие команды.
+Для запуска тестов в созданном окружении выполните `.\.venv\Scripts\python.exe -m unittest -v test_keyoko test_languages`. Для сборки нужен VLC 3.0.23 x64 с модулями в папке `plugins`. Скрипт подготовки скачивает Deno 2.9.9 x64 и сверяет SHA-256. Из корня проекта выполните команды ниже.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+.\.venv\Scripts\python.exe prepare_deno.py
 .\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm KeyokoMusic.spec
 ```
 
 Готовый файл появится в `dist\KeyokoMusic_v2.0.exe`.
 
+Для автономной проверки запустите EXE с параметром `--self-test`. Код возврата 0 означает, что загрузились встроенные библиотеки VLC и шрифты, запустился Deno и тестовая аудиозапись воспроизвелась без вывода звука.
+
 ## Open Source
 
 Исходный код Keyoko Music распространяется по [лицензии MIT](LICENSE). При распространении копий сохраняйте уведомление об авторских правах и текст лицензии.
 
-Шрифты распространяются по SIL Open Font License 1.1. Уведомления авторов и условия находятся в [fonts](fonts/). Сторонние библиотеки имеют собственные лицензии. При распространении сборок учитывайте [условия PyQt6](https://www.riverbankcomputing.com/software/pyqt/license).
+Шрифты распространяются по SIL Open Font License 1.1. Уведомления авторов и условия находятся в [fonts](fonts/). Сторонние библиотеки имеют собственные лицензии. Подробности о составе и лицензиях готовой сборки приведены в [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Создатели
 

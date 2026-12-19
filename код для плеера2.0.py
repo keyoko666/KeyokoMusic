@@ -3542,6 +3542,9 @@ def _apply_window_app_id(hwnd, app_id="KeyokoMusic.Player"):
         pass
 
 if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        from portable_check import check_runtime
+        sys.exit(check_runtime())
     if ctypes is not None and sys.platform == "win32":
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(

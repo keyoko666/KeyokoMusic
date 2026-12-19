@@ -21,19 +21,27 @@ from PyQt6.QtGui import QFontDatabase
 
 
 def _prepare_vlc_runtime():
-    """В собранном .exe помогаем найти libvlc.dll установленного VLC."""
-    candidates = [
-        os.environ.get("VLC_DIR", ""),
-        *(os.path.join(os.environ[key], "VideoLAN", "VLC")
-          for key in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")
-          if os.environ.get(key)),
-    ]
+    """Use only the bundled engine in the EXE, or a local VLC for source runs."""
+    bundled = getattr(sys, "frozen", False)
+    if bundled:
+        candidates = [os.path.join(sys._MEIPASS, "vlc_runtime")]
+    else:
+        candidates = [
+            os.environ.get("VLC_DIR", ""),
+            *(os.path.join(os.environ[key], "VideoLAN", "VLC")
+              for key in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")
+              if os.environ.get(key)),
+        ]
     for path in candidates:
         if not path or not os.path.isdir(path):
             continue
         lib = os.path.join(path, "libvlc.dll")
         if not os.path.exists(lib):
             continue
+        if bundled:
+            plugins = os.path.join(path, "plugins")
+            os.environ["VLC_PLUGIN_PATH"] = plugins
+            os.environ["PYTHON_VLC_MODULE_PATH"] = plugins
         os.environ["PYTHON_VLC_LIB_PATH"] = lib
         os.environ["PATH"] = path + os.pathsep + os.environ.get("PATH", "")
         try:
@@ -41,7 +49,9 @@ def _prepare_vlc_runtime():
             _vlc_dll_dir = os.add_dll_directory(path)
         except Exception:
             pass
-        break
+        return
+    if bundled:
+        raise FileNotFoundError("Bundled libVLC is missing")
 
 
 _prepare_vlc_runtime()

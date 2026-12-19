@@ -81,6 +81,9 @@ def _build_ydl_opts(base_opts: dict[str, Any], proxy: str = "") -> dict[str, Any
         "retries": 1,
         **base_opts,
     }
+    if getattr(sys, "frozen", False):
+        deno = Path(sys._MEIPASS) / "deno" / "deno.exe"
+        opts["js_runtimes"] = {"deno": {"path": str(deno)}}
     cookie_file = _find_cookie_file()
     if cookie_file and "cookiefile" not in opts:
         opts["cookiefile"] = cookie_file
